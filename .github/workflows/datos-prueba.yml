@@ -1,0 +1,40 @@
+name: Descargar datos para las pruebas
+
+# Descarga una instantánea de Yahoo Finance, FRED y las fuentes alternativas para
+# regenerar los datos fijos de DXYBitcoinTests/Fixtures. Solo se ejecuta a mano
+# o cuando cambia este archivo.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/datos-prueba.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  datos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar
+        run: |
+          set -eu
+          mkdir -p datos && cd datos
+          now=$(date +%s)
+          UA="Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+          for s in DX-Y.NYB BTC-USD; do
+            curl -fsS -A "$UA" -o "yahoo-$s.json" \
+              "https://query1.finance.yahoo.com/v8/finance/chart/$s?period1=0&period2=$now&interval=1wk&includePrePost=false"
+          done
+          for id in WALCL WTREGEN RRPONTSYD; do
+            curl -fsS -A "$UA" -o "fred-$id.csv" "https://fred.stlouisfed.org/graph/fredgraph.csv?id=$id&cosd=2013-01-01"
+          done
+          curl -fsSL -o frankfurter.json "https://api.frankfurter.dev/v1/2014-01-01..?from=USD&to=EUR,JPY,GBP,CAD,SEK,CHF"
+          curl -fsS -A "$UA" -o coinbase.json "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400"
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: datos-prueba
+          path: datos/
