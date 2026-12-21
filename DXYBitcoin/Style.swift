@@ -175,9 +175,7 @@ struct ComponentGauge: View {
                     .monospacedDigit()
             }
             .font(.subheadline)
-            Gauge(value: Swift.min(value, max), in: 0...max) { Text(title) }
-                .gaugeStyle(.linearCapacity)
-                .labelsHidden()
+            ProgressView(value: Swift.min(Swift.max(value, 0), max), total: max)
                 .tint(color)
         }
         .accessibilityElement(children: .ignore)

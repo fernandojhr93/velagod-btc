@@ -17,7 +17,8 @@ def points(path):
     return [{"date": t - REF, "close": c} for t, c in zip(r["timestamp"], closes) if c]
 
 
-fetched = datetime(2026, 12, 21, 16, tzinfo=timezone.utc).timestamp() - REF
+# Descargado hace dos horas, para que la app no muestre una fecha futura.
+fetched = datetime.now(timezone.utc).timestamp() - 2 * 3600 - REF
 payload = {"dxy": points(sys.argv[1]), "btc": points(sys.argv[2]), "fetchedAt": fetched}
 with open(sys.argv[3], "w") as f:
     json.dump(payload, f)

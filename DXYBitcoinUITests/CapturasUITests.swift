@@ -23,24 +23,33 @@ final class CapturasUITests: XCTestCase {
 
     @MainActor
     func testCapturas() throws {
-        // Pestañas, arriba y tras desplazar.
-        var app = launch()
+        // Pestañas, arriba y tras desplazar. Se relanza la app en cada una porque, al desplazar,
+        // la barra de pestañas se minimiza y deja de mostrar las demás.
+        var app = XCUIApplication()
         for (i, tab) in tabs.enumerated() {
+            app = launch()
             selectTab(tab, in: app)
             snap("\(i + 1)-\(slug(tab))", app)
-            app.swipeUp()
-            pause(1)
+            scroll(app)
             snap("\(i + 1)-\(slug(tab))-abajo", app)
-            app.swipeUp()
-            app.swipeUp()
-            pause(1)
+            scroll(app)
+            scroll(app)
             snap("\(i + 1)-\(slug(tab))-final", app)
         }
 
-        // Selección táctil en los gráficos.
+        // Gráficos: desplazar desde el borde (fuera de los gráficos) y selección táctil.
         app = launch()
         selectTab("Gráficos", in: app)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.42)).tap()
+        scroll(app, x: 0.03)
+        snap("4-graficos-borde", app)
+        app = launch()
+        selectTab("Gráficos", in: app)
+        let dxyChart = app.descendants(matching: .any)["Gráfico del índice dólar"].firstMatch
+        if dxyChart.waitForExistence(timeout: 3) {
+            dxyChart.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.68)).tap()
+        }
         pause(1)
         snap("4-graficos-seleccion", app)
 
@@ -58,7 +67,7 @@ final class CapturasUITests: XCTestCase {
         app = launch()
         selectTab("¿Compro?", in: app)
         let guide = app.buttons["¿Cuándo es momento de comprar?"]
-        for _ in 0..<8 where !(guide.exists && guide.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(guide.exists && guide.isHittable) { scroll(app) }
         if guide.exists {
             guide.tap()
             pause(1.5)
@@ -75,8 +84,7 @@ final class CapturasUITests: XCTestCase {
                 item.tap()
                 pause(1.5)
                 snap(file, app)
-                app.swipeUp()
-                pause(1)
+                scroll(app)
                 snap(file + "-abajo", app)
             }
         }
@@ -128,6 +136,15 @@ final class CapturasUITests: XCTestCase {
         let button = tabButton(name, in: app)
         if button.waitForExistence(timeout: 5) { button.tap() }
         pause(1.5)
+    }
+
+    /// Arrastra hacia arriba como un dedo (más fiable que swipeUp en listas con gráficos).
+    @MainActor
+    private func scroll(_ app: XCUIApplication, x: CGFloat = 0.5) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.78))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.28))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
+        pause(1.2)
     }
 
     @MainActor

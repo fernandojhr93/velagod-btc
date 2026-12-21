@@ -32,7 +32,8 @@ enum Fmt {
 
     /// Antigüedad de una descarga ("hace 5 minutos").
     static func relative(_ d: Date) -> String {
-        d.formatted(.relative(presentation: .named).locale(locale))
+        // Nunca en futuro: si el reloj del sistema va por detrás de la fecha guardada, se muestra "ahora".
+        Swift.min(d, Date()).formatted(.relative(presentation: .named).locale(locale))
     }
 
     /// Miles de millones de USD expresados en billones (10^12), por ejemplo "6,15 bill. $".

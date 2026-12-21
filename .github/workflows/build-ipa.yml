@@ -31,7 +31,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Elegir Xcode y simulador
         run: |
@@ -54,7 +54,7 @@ jobs:
             echo "::error::$l"
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: resultado-pruebas
@@ -68,7 +68,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Versión de Xcode
         run: |
@@ -98,7 +98,7 @@ jobs:
           zip -qry VelaGod.ipa Payload
           ls -lh VelaGod.ipa
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: VelaGod-ipa
           path: VelaGod.ipa
@@ -109,8 +109,8 @@ jobs:
     if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.publicar)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
         with:
           name: VelaGod-ipa
       - name: Publicar
@@ -144,7 +144,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -153,7 +153,8 @@ jobs:
         run: |
           rm -rf DXYBitcoin
           git checkout 235d5d3 -- DXYBitcoin
-          echo "EXTRA=IPHONEOS_DEPLOYMENT_TARGET=17.0" >> "$GITHUB_ENV"
+          # La versión anterior admitía iOS 17 y se compilaba con Xcode 16.
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 26.0;/IPHONEOS_DEPLOYMENT_TARGET = 17.0;/' DXYBitcoin.xcodeproj/project.pbxproj
 
       - name: Elegir Xcode y arrancar el simulador
         run: |
@@ -169,7 +170,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild build-for-testing -project DXYBitcoin.xcodeproj -scheme Capturas \
-            -destination "id=$UDID" -derivedDataPath dd ${EXTRA:-} 2>&1 | tee build.log | grep -E "error|BUILD" | tail -200
+            -destination "id=$UDID" -derivedDataPath dd 2>&1 | tee build.log | grep -E "error|BUILD" | tail -200
 
       - name: Mostrar errores de compilación
         if: failure()
@@ -205,13 +206,13 @@ jobs:
           ls capturas | head -200
           echo "$(ls capturas | wc -l) capturas"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: capturas-${{ matrix.version }}
           path: capturas
           if-no-files-found: warn
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: capturas-${{ matrix.version }}-xcresult
