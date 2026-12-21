@@ -32,7 +32,13 @@ jobs:
             curl -fsS --retry 2 -A "$UA" -o "fred-$id.csv" "https://fred.stlouisfed.org/graph/fredgraph.csv?id=$id&cosd=2013-01-01" \
               || echo "::warning::FRED $id no responde"
           done
-          curl -fsS --retry 2L -o frankfurter.json "https://api.frankfurter.dev/v1/2014-01-01..?from=USD&to=EUR,JPY,GBP,CAD,SEK,CHF" || true
+          for u in "https://fred.stlouisfed.org/graph/fredgraph.csv?id=WALCL" "https://fred.stlouisfed.org/graph/fredgraph.csv?id=WALCL&cosd=2013-01-01" "https://fred.stlouisfed.org/series/WALCL"; do
+            echo "== $u"
+            curl -sS -m 20 -A "$UA" -D - -o cuerpo.txt "$u" | head -15 || true
+            head -c 300 cuerpo.txt; echo
+          done
+          rm -f cuerpo.txt
+          curl -fsSL --retry 2 -o frankfurter.json "https://api.frankfurter.dev/v1/2014-01-01..?from=USD&to=EUR,JPY,GBP,CAD,SEK,CHF" || true
           curl -fsS --retry 2 -A "$UA" -o coinbase.json "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400" || true
           ls -l
 
