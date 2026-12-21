@@ -3,7 +3,7 @@ name: Compilar VelaGod (.ipa)
 on:
   push:
     branches: ['main', 'claude/**']
-    paths-ignore: ['**.md']
+    paths-ignore: ['**.md', 'android/**', '.github/workflows/android.yml']
   workflow_dispatch:
     inputs:
       publicar:
@@ -124,11 +124,14 @@ jobs:
             echo
             echo "Rama ${{ github.ref_name }}, commit ${{ github.sha }}."
           } > notas.md
-          gh release delete dxybitcoin-latest --yes --cleanup-tag || true
-          gh release create dxybitcoin-latest VelaGod.ipa \
-            --prerelease --target "${{ github.sha }}" \
-            --title "VelaGod (última compilación)" \
-            --notes-file notas.md
+          if gh release view dxybitcoin-latest >/dev/null 2>&1; then
+            gh release upload dxybitcoin-latest VelaGod.ipa --clobber
+            gh release edit dxybitcoin-latest --notes-file notas.md
+          else
+            gh release create dxybitcoin-latest VelaGod.ipa \
+              --prerelease --target "${{ github.sha }}" \
+              --title "VelaGod (última compilación)" --notes-file notas.md
+          fi
 
   capturas:
     name: Capturas (${{ matrix.version }})

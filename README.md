@@ -1,6 +1,6 @@
 # VelaGod: cuándo comprar y cuándo vender Bitcoin según el dólar y la liquidez
 
-App de iPhone (SwiftUI y Swift Charts, **iOS 26 o posterior**, diseño Liquid Glass) que reproduce los gráficos
+App para **iPhone desde iOS 26** y **Android desde la versión 8.0**. Reproduce los gráficos
 DXY frente a Bitcoin del hilo de @GustavoBolsa y @MengerMindOpnr, convierte el patrón en una señal de compra y añade
 una señal de venta basada en la liquidez (dólar y Fed), con precios de venta recomendados.
 
@@ -28,7 +28,7 @@ La primera vez que se abre, la app muestra una introducción, pide permiso para 
 aviso legal. El menú superior (botón de los tres puntos) da acceso a Ajustes y avisos (con un aviso de prueba),
 a la introducción y a Acerca de.
 
-La interfaz usa solo componentes del sistema (pestañas, listas, barras de herramientas, menús y hojas), colores
+En iPhone, la interfaz usa solo componentes del sistema (pestañas, listas, barras de herramientas, menús y hojas), colores
 semánticos, SF Symbols y tipografía del sistema, así que se adapta al modo claro y oscuro, a Dynamic Type y a
 VoiceOver. El cristal líquido se usa solo en controles flotantes y de navegación, nunca sobre los gráficos.
 
@@ -116,6 +116,18 @@ simulador con el esquema `DXYBitcoin` (⌘U en Xcode) y en cada compilación de 
 
 `DXYBitcoinUITests` recorre todas las pantallas sin conexión y guarda capturas en modo claro y oscuro. GitHub
 Actions las sube como artefactos `capturas-antes` (versión anterior al rediseño) y `capturas-despues`.
+
+## Android 2.0
+
+Descarga [VelaGod.apk](../../releases/download/dxybitcoin-latest/VelaGod.apk) en el teléfono, abre el archivo y confirma la instalación. El APK está firmado para instalación directa. La versión 2.0 y la compilación 2 coinciden con iPhone.
+
+La aplicación Android usa vistas nativas, gráficos dibujados con Canvas y controles táctiles. Mantiene el modelo, los ajustes, las cinco pestañas y el aviso legal. En el menú superior puedes activar los avisos y enviar uno de prueba. Android decide cuándo ejecutar el trabajo periódico de dos horas según la red y el ahorro de batería. La app conserva los datos en su almacenamiento privado.
+
+### Compilar Android
+
+En Linux con JDK 21, zip, Android SDK Platform 35 y Build Tools 35.0.0, define `ANDROID_HOME`, `VELA_KEYSTORE` (ruta a un almacén con una sola clave) y `VELA_PASSWORD` (contraseña del almacén y de la clave). Ejecuta `bash android/build.sh`. El resultado es `android/build/VelaGod.apk`. Conserva la clave de firma fuera del repositorio para poder instalar actualizaciones sobre la versión anterior.
+
+El flujo Android compila con una clave temporal de prueba, contrasta el motor con los datos fijos del proyecto iOS y recorre las pestañas en un emulador Android 15 en claro y oscuro. Solo la compilación de pruebas admite inyectar la caché mediante ADB. El flujo no publica paquetes de prueba. Para distribuir una compilación firmada, añade el APK a la Release existente sin reemplazar el IPA.
 
 ## Descargar el .ipa
 
