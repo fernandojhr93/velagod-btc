@@ -571,45 +571,77 @@ public class Main extends Activity {
     line("BTC " + pct(r.btc / r.ath - 1) + " desde " + money(r.ath));
     line(num(r.btc / r.ma200) + " veces la media de 200 semanas (" + money(r.ma200) + ")");
     line("BTC en 26 semanas · " + pct(r.change));
-    group("Puntuación de " + (k == 0 ? "compra" : "venta"));
-    String[][] names = {
-      {"Giro del dólar", "Caída desde máximos", "Valoración", "Castigo reciente"},
-      {"Liquidez", "Valoración", "Cerca de máximos", "Euforia"}
-    };
-    int[][] weights = {{35, 30, 20, 15}, {35, 30, 15, 20}};
-    for (int i = 0; i < 4; i++) {
-      double v = r.parts[k][i];
-      line(names[k][i] + "   " + num(v) + " / " + weights[k][i]);
-      ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-      pb.setProgressTintList(ColorStateList.valueOf(accent));
-      pb.setMax(1000);
-      pb.setProgress((int) (v * 1000 / weights[k][i]));
-      section.addView(pb);
-    }
-    if (k == 0) {
+    if (tab == 0) {
       group("Cuándo comprar");
-      boolean rally = false;
-      for (int i = data.size() - 40; i < data.size(); i++) rally |= data.get(i).band != 0;
-      check(rally, "Rally fuerte del dólar en los últimos 9 meses");
-      check(r.dxy < r.ma13, "DXY bajo su media de 13 semanas · " + num(r.ma13));
-      check(r.ma13 < data.get(data.size() - 5).ma13, "Media del dólar bajando");
-      check(r.btc <= r.ath * .5, "BTC al 50 % del máximo · " + money(r.ath * .5));
-      check(r.btc <= r.ma200 * 1.2, "BTC hasta 1,2 veces su media · " + money(r.ma200 * 1.2));
+      line(
+          "1. El dólar gira tras una subida fuerte y cierra por debajo de su media de 13 semanas,"
+              + " que también baja.");
+      line("2. BTC ha caído desde máximos. La caída puntúa al completo al llegar al 70 %.");
+      line("3. El precio se acerca a la media de 200 semanas.");
+      group("Cuándo esperar");
+      line(
+          "Si el dólar sigue subiendo, BTC puede seguir cayendo. Cerca de máximos el riesgo de"
+              + " comprar caro sigue siendo alto aunque el dólar baje.");
+      section.addView(
+          button(
+              "Ver el desglose de la señal",
+              () -> {
+                tab = 2;
+                render(false);
+              }));
     } else {
-      group("Señales de techo");
-      check(
-          r.btc >= 2.5 * r.ma200, "BTC alcanza " + money(2.5 * r.ma200) + " (2,5 veces su media)");
-      check(r.btc >= r.ath * .9, "A menos del 10 % del máximo · " + money(r.ath * .9));
-      check(r.change >= .6, "Subida del 60 % en 26 semanas");
-      check(r.state <= 1, "Dólar firme o al alza");
-      if (Double.isFinite(r.deltaFed)) check(r.deltaFed < 0, "Cae la liquidez de la Fed");
-      check(r.btc < r.ma20, "BTC pierde la media de 20 semanas");
+      if (tab == 2) {
+        line("Correlación a 52 semanas · " + num(correlation(data)));
+        group("Qué hacer");
+        line(
+            r.dxy >= r.ma13
+                ? "Vigila un cierre del DXY por debajo de " + num(r.ma13) + " con su media bajando."
+                : "El DXY está por debajo de su media. Comprueba la pendiente y la valoración de"
+                      + " BTC.");
+      }
+      group("Puntuación de " + (k == 0 ? "compra" : "venta"));
+      String[][] names = {
+        {"Giro del dólar", "Caída desde máximos", "Valoración", "Castigo reciente"},
+        {"Liquidez", "Valoración", "Cerca de máximos", "Euforia"}
+      };
+      int[][] weights = {{35, 30, 20, 15}, {35, 30, 15, 20}};
+      for (int i = 0; i < 4; i++) {
+        double v = r.parts[k][i];
+        line(names[k][i] + "   " + num(v) + " / " + weights[k][i]);
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setProgressTintList(ColorStateList.valueOf(accent));
+        pb.setMax(1000);
+        pb.setProgress((int) (v * 1000 / weights[k][i]));
+        section.addView(pb);
+      }
+      if (k == 0) {
+        group("Cuándo comprar");
+        boolean rally = false;
+        for (int i = data.size() - 40; i < data.size(); i++) rally |= data.get(i).band != 0;
+        check(rally, "Rally fuerte del dólar en los últimos 9 meses");
+        check(r.dxy < r.ma13, "DXY bajo su media de 13 semanas · " + num(r.ma13));
+        check(r.ma13 < data.get(data.size() - 5).ma13, "Media del dólar bajando");
+        check(r.btc <= r.ath * .5, "BTC al 50 % del máximo · " + money(r.ath * .5));
+        check(r.btc <= r.ma200 * 1.2, "BTC hasta 1,2 veces su media · " + money(r.ma200 * 1.2));
+      } else {
+        group("Señales de techo");
+        check(
+            r.btc >= 2.5 * r.ma200,
+            "BTC alcanza " + money(2.5 * r.ma200) + " (2,5 veces su media)");
+        check(r.btc >= r.ath * .9, "A menos del 10 % del máximo · " + money(r.ath * .9));
+        check(r.change >= .6, "Subida del 60 % en 26 semanas");
+        check(r.state <= 1, "Dólar firme o al alza");
+        if (Double.isFinite(r.deltaFed)) check(r.deltaFed < 0, "Cae la liquidez de la Fed");
+        check(r.btc < r.ma20, "BTC pierde la media de 20 semanas");
+      }
     }
     for (int i = data.size() - 1; i >= 0; i--) {
       Row a = data.get(i);
       if (a.signal[k]) {
         group("Última señal");
         line(date(a) + " · " + money(a.btc) + " · " + pct(r.btc / a.btc - 1) + " desde entonces");
+        double year = forward(data, i)[1];
+        note("Un año después · " + pct(year));
         break;
       }
     }
@@ -623,6 +655,37 @@ public class Main extends Activity {
           history = i;
           render(false);
         });
+    List<Double> returns = new ArrayList<>();
+    double sum = 0, drop = 0;
+    int hits = 0, completed = 0, total = 0;
+    for (int i = 0; i < data.size(); i++)
+      if (data.get(i).signal[history]) {
+        total++;
+        double[] stats = forward(data, i);
+        if (i + 1 < data.size()) {
+          drop += stats[2];
+          completed++;
+        }
+        if (Double.isFinite(stats[1])) {
+          returns.add(stats[1]);
+          sum += stats[1];
+          if (history == 0 ? stats[1] > 0 : stats[1] < 0) hits++;
+        }
+      }
+    group("Resumen histórico · " + total + " señales");
+    int n = returns.size();
+    if (n > 0) {
+      Collections.sort(returns);
+      line((history == 0 ? "En positivo" : "BTC más barato") + " al año · " + hits + " de " + n);
+      line("Mediana a 52 semanas · " + pct((returns.get(n / 2) + returns.get((n - 1) / 2)) / 2));
+      if (history == 0) line("Rentabilidad media · " + pct(sum / n));
+    }
+    if (history == 1 && completed > 0) line("Caída media evitada · " + pct(drop / completed));
+    note(
+        "Cruces desde abajo de "
+            + thresholds(this)[history]
+            + " puntos con al menos 26 semanas entre señales. Hay pocos ciclos y los resultados"
+            + " pasados no garantizan los futuros.");
     int count = 0;
     for (int i = data.size() - 1; i >= 0; i--) {
       Row r = data.get(i);

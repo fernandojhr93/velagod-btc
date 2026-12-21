@@ -15,10 +15,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
       - name: Compilar y comprobar el modelo
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           curl -fsSL https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar -o /tmp/json.jar
           javac -cp /tmp/json.jar -d /tmp/test android/src/{Engine,Market}.java android/tests/Parity.java
           java -ea -cp /tmp/json.jar:/tmp/test app.velagod.Parity
