@@ -311,22 +311,52 @@ private extension View {
                 Rectangle()
                     .fill(.clear)
                     .contentShape(Rectangle())
-                    .gesture(
-                        SpatialTapGesture().onEnded { value in
-                            guard let d = nearest(value.location, proxy: proxy, geo: geo, rows: rows) else { return }
-                            selection.wrappedValue = selection.wrappedValue == d ? nil : d
-                        }
-                    )
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.25)
-                            .sequenced(before: DragGesture(minimumDistance: 0))
-                            .onChanged { value in
-                                guard case .second(true, let drag?) = value,
-                                      let d = nearest(drag.location, proxy: proxy, geo: geo, rows: rows) else { return }
-                                selection.wrappedValue = d
-                            }
-                    )
+                    // Gestos de UIKit: a diferencia de LongPressGesture + DragGesture de SwiftUI,
+                    // no bloquean el desplazamiento de la lista cuando el dedo empieza sobre el gráfico.
+                    .gesture(ChartTapGesture { location in
+                        guard let d = nearest(location, proxy: proxy, geo: geo, rows: rows) else { return }
+                        selection.wrappedValue = selection.wrappedValue == d ? nil : d
+                    })
+                    .gesture(ChartScrubGesture { location in
+                        guard let d = nearest(location, proxy: proxy, geo: geo, rows: rows) else { return }
+                        selection.wrappedValue = d
+                    })
             }
+        }
+    }
+}
+
+/// Toque simple sobre el gráfico.
+private struct ChartTapGesture: UIGestureRecognizerRepresentable {
+    let onTap: (CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let g = UITapGestureRecognizer()
+        g.cancelsTouchesInView = false
+        return g
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
+        if recognizer.state == .ended { onTap(context.converter.localLocation) }
+    }
+}
+
+/// Mantener pulsado y deslizar para recorrer las semanas. Si el dedo se mueve antes
+/// de 0,3 segundos, el gesto falla y la lista se desplaza con normalidad.
+private struct ChartScrubGesture: UIGestureRecognizerRepresentable {
+    let onChange: (CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let g = UILongPressGestureRecognizer()
+        g.minimumPressDuration = 0.3
+        g.cancelsTouchesInView = false
+        return g
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began, .changed: onChange(context.converter.localLocation)
+        default: break
         }
     }
 }
