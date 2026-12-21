@@ -740,8 +740,7 @@ public class Main extends Activity {
                   + " · Venta "
                   + num(r.score[1])
                   + "\nFed "
-                  + num(r.fed)
-                  + " mil M $");
+                  + (Double.isFinite(r.fed) ? num(r.fed) + " mil M $" : "sin datos"));
           for (Plot v : plots) v.invalidate();
         };
     String[] titles = {
