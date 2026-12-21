@@ -14,13 +14,13 @@ struct DXYBitcoinApp: App {
         WindowGroup {
             ContentView()
                 .environment(store)
-                .tint(M3.primary)
+                .environment(AppRouter.shared)
                 .task { await store.load() }
                 .task {
                     // Mientras la app está abierta: comprobación cada 15 minutos.
                     while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(15 * 60))
-                        await store.load()
+                        do { try await Task.sleep(for: .seconds(15 * 60)) } catch { break }
+                        await store.refreshIfStale()
                     }
                 }
         }
@@ -37,7 +37,7 @@ struct DXYBitcoinApp: App {
         }
         .backgroundTask(.appRefresh(BackgroundRefresh.taskID)) {
             BackgroundRefresh.schedule()
-            await BackgroundRefresh.run()
+            await store.load()
         }
     }
 }

@@ -6,9 +6,12 @@ import Foundation
 /// Puntuación de compra (0 a 100), con datos semanales:
 ///  1. Giro del dólar (35): DXY bajo su media de 13 semanas, con esa media ya bajando,
 ///     y un rally fuerte del DXY en los últimos 9 meses. Más puntos cuanto más se aleja del máximo de 52 semanas.
+///     Sin rally previo puntúa como mucho 15; neutral, 8; firme, 4; si el dólar aprieta, 0.
 ///  2. Caída de BTC desde máximos (30): 70 % o más de caída puntúa completo.
 ///  3. Valoración (20): precio de BTC frente a su media de 200 semanas (1x o menos puntúa completo, 2x o más, cero).
 ///  4. Castigo reciente (15): caída de BTC en 26 semanas (40 % o más puntúa completo).
+///
+/// Cada semana solo usa datos de esa semana y anteriores: no mira el futuro.
 enum SignalEngine {
     static let changeWindow = 26      // ~6 meses
     static let smaWindow = 13         // ~3 meses
@@ -16,10 +19,16 @@ enum SignalEngine {
     static let peakWindow = 52        // máximo de 12 meses
     static let rallyLookback = 39     // rally fuerte en los últimos ~9 meses
     static let longSMAWindow = 200    // media de 200 semanas
+    static let shortSMAWindow = 20    // media de 20 semanas (protección de la venta)
     static let minHistory = 52        // semanas mínimas para puntuar
     static let signalCooldown = 26    // semanas mínimas entre dos señales históricas
+    /// La serie BTC-USD de Yahoo empieza en septiembre de 2014; se siembra el máximo
+    /// previo (cierre semanal de diciembre de 2013, ~1.000 $) para no infravalorar la caída de 2015.
+    static let seedATH = 1_000.0
 
-    static func analyze(_ input: [WeekRow], params: EngineParams) -> AnalysisResult {
+    static let week: TimeInterval = 7 * 86_400
+
+    static func analyze(_ input: [WeekRow], params: EngineParams, now: Date = Date()) -> AnalysisResult {
         let n = input.count
         let dxy = input.map(\.dxy)
         let btc = input.map(\.btc)
@@ -28,9 +37,7 @@ enum SignalEngine {
         var rows: [AnalysisRow] = []
         rows.reserveCapacity(n)
         var strongDollar = Array(repeating: false, count: n)
-        // La serie BTC-USD de Yahoo empieza en septiembre de 2014; se siembra el máximo
-        // previo (cierre semanal de diciembre de 2013, ~1.000 $) para no infravalorar la caída de 2015.
-        var ath = 1_000.0
+        var ath = seedATH
 
         for i in 0..<n {
             let athBefore = ath
@@ -54,16 +61,15 @@ enum SignalEngine {
             }()
             let peak52: Double? = i >= peakWindow - 1 ? dxy[(i - peakWindow + 1)...i].max() : nil
             let recentRally = strongDollar[max(0, i - rallyLookback)...i].contains(true)
-            let longSMA: Double? = i + 1 >= minHistory
-                ? mean(btc, endingAt: i, window: min(longSMAWindow, i + 1))
-                : nil
+            let longWindow = min(longSMAWindow, i + 1)
+            let longSMA: Double? = i + 1 >= minHistory ? mean(btc, endingAt: i, window: longWindow) : nil
 
             let liqChange: Double? = {
                 let w = SellEngine.liquidityWindow
                 guard i >= w, let now = liq[i], let before = liq[i - w], before > 0 else { return nil }
                 return now / before - 1
             }()
-            let sma20 = mean(btc, endingAt: i, window: 20)
+            let sma20 = mean(btc, endingAt: i, window: shortSMAWindow)
 
             var components: ScoreComponents?
             var sellContext: SellContext?
@@ -106,13 +112,12 @@ enum SignalEngine {
                     dollarState: state
                 )
 
-                let window = min(longSMAWindow, i + 1)
                 let ctx = SellContext(
                     liquidityPoints: SellEngine.liquidityPoints(state: state, liquidityChange: liqChange),
                     athBefore: athBefore,
                     btc26wAgo: btc[i - changeWindow],
-                    longSMASumExcl: btc[(i - window + 1)..<i].reduce(0, +),
-                    longSMAWindow: window
+                    longSMASumExcl: btc[(i - longWindow + 1)..<i].reduce(0, +),
+                    longSMAWindow: longWindow
                 )
                 sellContext = ctx
                 sell = SellEngine.components(price: btc[i], ctx: ctx)
@@ -137,7 +142,8 @@ enum SignalEngine {
                 liquidityChange13w: liqChange,
                 btcSMA20: sma20,
                 sellContext: sellContext,
-                sell: sell
+                sell: sell,
+                isPartial: input[i].date.addingTimeInterval(week) > now
             ))
         }
 
@@ -153,30 +159,56 @@ enum SignalEngine {
 
     // MARK: - Señales históricas
 
-    /// Una señal es el primer cruce de la puntuación por encima del umbral,
-    /// con un periodo de enfriamiento para no repetir la misma zona.
-    static func signals(from rows: [AnalysisRow], threshold: Double) -> [BuySignal] {
-        var out: [BuySignal] = []
-        var lastIndex = -signalCooldown - 1
+    /// Índices de las señales: la puntuación cruza el umbral desde abajo (o empieza por encima)
+    /// y han pasado al menos `cooldown` semanas desde la señal anterior. Si el cruce cae dentro
+    /// del enfriamiento no hay señal hasta que la puntuación vuelva a bajar y a cruzar.
+    static func signalIndices(scores: [Double?], threshold: Double, cooldown: Int = signalCooldown) -> [Int] {
+        var out: [Int] = []
+        var lastIndex: Int?
         var prevScore: Double?
-
-        for (i, r) in rows.enumerated() {
-            guard let s = r.score else { prevScore = nil; continue }
+        for (i, score) in scores.enumerated() {
+            guard let s = score else { prevScore = nil; continue }
             let crossed = s >= threshold && (prevScore ?? 0) < threshold
-            if crossed && i - lastIndex > signalCooldown {
-                let r26: Double? = i + 26 < rows.count ? rows[i + 26].btc / r.btc - 1 : nil
-                let r52: Double? = i + 52 < rows.count ? rows[i + 52].btc / r.btc - 1 : nil
-                let end = min(rows.count - 1, i + 52)
-                let minNext: Double? = i < end ? rows[(i + 1)...end].map(\.btc).min() : nil
-                out.append(BuySignal(
-                    date: r.date, btcPrice: r.btc, dxy: r.dxy, score: s,
-                    return26w: r26, return52w: r52, minPriceNext52w: minNext
-                ))
+            let rested = lastIndex.map { i - $0 >= cooldown } ?? true
+            if crossed && rested {
+                out.append(i)
                 lastIndex = i
             }
             prevScore = s
         }
         return out
+    }
+
+    static func signals(from rows: [AnalysisRow], threshold: Double) -> [BuySignal] {
+        signalIndices(scores: rows.map(\.score), threshold: threshold).map { i in
+            let r = rows[i]
+            return BuySignal(date: r.date, btcPrice: r.btc, dxy: r.dxy, score: r.score ?? 0,
+                             forward: forwardStats(rows, from: i), provisional: r.isPartial)
+        }
+    }
+
+    /// Rentabilidades a 26 y 52 semanas y extremos posteriores, buscados por fecha (no por posición),
+    /// para que un hueco en los datos no desplace el resultado.
+    static func forwardStats(_ rows: [AnalysisRow], from i: Int) -> ForwardStats {
+        let start = rows[i]
+        let later = rows[(i + 1)...]
+        func row(weeksAfter w: Int) -> AnalysisRow? {
+            let target = start.date.addingTimeInterval(Double(w) * week)
+            // La primera semana en o después de la fecha objetivo, con una semana de tolerancia por si falta alguna.
+            guard let r = later.first(where: { $0.date >= target.addingTimeInterval(-86_400) }),
+                  r.date <= target.addingTimeInterval(week) else { return nil }
+            return r
+        }
+        let end = start.date.addingTimeInterval(52 * week)
+        let next = later.prefix { $0.date <= end.addingTimeInterval(86_400) }.map(\.btc)
+        let lastDate = rows.last?.date ?? start.date
+        return ForwardStats(
+            return26w: row(weeksAfter: 26).map { $0.btc / start.btc - 1 },
+            return52w: row(weeksAfter: 52).map { $0.btc / start.btc - 1 },
+            minPriceNext52w: next.min(),
+            maxPriceNext52w: next.max(),
+            windowComplete: lastDate >= end.addingTimeInterval(-86_400)
+        )
     }
 
     // MARK: - Bandas de régimen
@@ -195,13 +227,13 @@ enum SignalEngine {
 
         for r in rows {
             if r.regime != current {
-                if let l = last { close(l.addingTimeInterval(7 * 86_400)) }
+                if let l = last { close(l.addingTimeInterval(week)) }
                 start = r.date
                 current = r.regime
             }
             last = r.date
         }
-        if let l = last { close(l.addingTimeInterval(7 * 86_400)) }
+        if let l = last { close(l.addingTimeInterval(week)) }
         return out
     }
 

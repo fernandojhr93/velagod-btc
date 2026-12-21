@@ -1,198 +1,101 @@
 import SwiftUI
 
+/// Pestaña "Señal": la puntuación de compra en detalle, con el mismo veredicto que "¿Compro?".
 struct SignalView: View {
     @Environment(MarketStore.self) private var store
 
     var body: some View {
-        M3Screen {
-            StatusBanner()
-            if let result = store.result, let row = result.latest, let comps = row.components {
-                let verdict = Verdict(score: comps.total, buyThreshold: result.params.buyThreshold)
-
-                M3Card {
-                    ScoreHeader(score: comps.total, verdict: verdict, state: comps.dollarState, date: row.date)
+        List {
+            StatusSection()
+            if let result = store.result, let decision = Decision(result: result),
+               let row = result.latest, let comps = row.components {
+                Section {
+                    ScoreHeader(decision: decision)
+                } footer: {
+                    WeekCaption(date: decision.date, provisional: decision.isProvisional)
                 }
 
-                M3Card(title: "Qué hacer", systemImage: "arrow.forward.circle") {
-                    Text(actionPlan(verdict: verdict, comps: comps, row: row))
-                        .font(.callout)
+                Section("Qué hacer") {
+                    Text(decision.plan)
                 }
 
-                M3Card(title: "Gatillos del patrón", systemImage: "checklist") {
-                    ForEach(triggers(row: row), id: \.title) { t in
-                        TriggerRow(trigger: t)
-                    }
+                Section {
+                    ForEach(decision.triggers) { TriggerRow(trigger: $0) }
+                } header: {
+                    Text("Gatillos del patrón")
+                } footer: {
                     Text("El patrón del gráfico: compra cuando el dólar termina una subida fuerte y gira, con BTC ya castigado.")
-                        .font(.caption)
-                        .foregroundStyle(M3.onSurfaceVariant)
                 }
 
-                M3Card(title: "Desglose de la puntuación", systemImage: "chart.bar.xaxis") {
-                    ComponentBar(title: "Giro del dólar", value: comps.dollarTurn, max: ScoreComponents.maxDollarTurn, color: Palette.dxy)
-                    ComponentBar(title: "Caída de BTC desde máximos", value: comps.drawdown, max: ScoreComponents.maxDrawdown, color: Palette.btc)
-                    ComponentBar(title: "Valoración (media 200 semanas)", value: comps.valuation, max: ScoreComponents.maxValuation, color: .purple)
-                    ComponentBar(title: "Castigo en 26 semanas", value: comps.momentum, max: ScoreComponents.maxMomentum, color: .teal)
+                Section("Desglose de la puntuación") {
+                    ComponentGauge(title: "Giro del dólar", value: comps.dollarTurn, max: ScoreComponents.maxDollarTurn, color: Palette.dxy)
+                    ComponentGauge(title: "Caída de BTC desde máximos", value: comps.drawdown, max: ScoreComponents.maxDrawdown, color: Palette.btc)
+                    ComponentGauge(title: "Valoración (media de 200 semanas)", value: comps.valuation, max: ScoreComponents.maxValuation, color: Palette.valuation)
+                    ComponentGauge(title: "Castigo en 26 semanas", value: comps.momentum, max: ScoreComponents.maxMomentum, color: Palette.liquidity)
                 }
 
-                M3Card(title: "Mercado", systemImage: "dollarsign.circle") {
-                    InfoRow(label: "Bitcoin", value: Fmt.usd(row.btc))
-                    InfoRow(label: "DXY", value: Fmt.num(row.dxy))
-                    InfoRow(label: "DXY en 26 semanas", value: Fmt.pct(row.dxyChange26w))
-                    InfoRow(label: "BTC en 26 semanas", value: Fmt.pct(row.btcChange26w))
-                    InfoRow(label: "BTC bajo su máximo", value: Fmt.pct(-row.btcDrawdown))
+                Section {
+                    LabeledContent("Bitcoin", value: Fmt.usd(row.btc))
+                    LabeledContent("DXY", value: Fmt.num(row.dxy))
+                    LabeledContent("DXY en 26 semanas", value: Fmt.pct(row.dxyChange26w))
+                    LabeledContent("BTC en 26 semanas", value: Fmt.pct(row.btcChange26w))
+                    LabeledContent("BTC bajo su máximo", value: Fmt.pct(-row.btcDrawdown))
                     if let c = result.correlation52w {
-                        InfoRow(label: "Correlación DXY/BTC (52 s)", value: Fmt.num(c))
+                        LabeledContent("Correlación DXY y BTC (52 semanas)", value: Fmt.num(c))
                     }
                     if let d = store.lastUpdated {
-                        InfoRow(label: "Actualizado", value: d.formatted(.relative(presentation: .named)))
+                        LabeledContent("Actualizado", value: Fmt.relative(d))
                     }
+                } header: {
+                    Text("Mercado")
+                } footer: {
+                    DisclaimerText(text: "Herramienta de análisis personal basada en una correlación histórica que puede dejar de cumplirse. No es asesoramiento financiero. Datos semanales de Yahoo Finance (DX-Y.NYB y BTC-USD); la última semana está en curso.")
                 }
-
-                Text("Herramienta de análisis personal basada en una correlación histórica, que puede dejar de cumplirse. No es asesoramiento financiero. Datos semanales de Yahoo Finance (DX-Y.NYB y BTC-USD); la última semana está en curso.")
-                    .font(.caption)
-                    .foregroundStyle(M3.onSurfaceVariant)
-                    .padding(.horizontal, 4)
+                .monospacedDigit()
             }
         }
         .navigationTitle("Señal")
         .refreshable { await store.load() }
         .commonToolbar()
     }
-
-    // MARK: - Texto de la recomendación
-
-    private func actionPlan(verdict: Verdict, comps: ScoreComponents, row: AnalysisRow) -> String {
-        let level = row.dxySMA13.map { Fmt.num($0) } ?? "su media"
-        switch verdict {
-        case .strongBuy:
-            return "Coinciden el giro del dólar y un BTC muy castigado: es la configuración de los suelos de 2015, 2018-19 y 2022. Zona para comprar con decisión, mejor por tramos (por ejemplo, 3 o 4 compras semanales) que de una vez."
-        case .accumulate:
-            return "Zona de acumulación. Compras escalonadas y moderadas; reforzar si el DXY sigue alejándose de su máximo de 52 semanas."
-        case .neutral:
-            if comps.dollarState == .squeezing || comps.dollarState == .firm {
-                return "BTC empieza a estar barato, pero el dólar sigue fuerte. Históricamente el suelo llega después del giro del DXY: esperar a un cierre semanal del DXY por debajo de \(level) con su media bajando. Como mucho, compras pequeñas de tanteo."
-            }
-            return "Sin ventaja clara. Vigilar: la señal se activa si BTC cae más o si el dólar confirma el giro."
-        case .wait:
-            if comps.dollarState == .squeezing {
-                return "El dólar aprieta (banda roja del gráfico). En los ciclos anteriores BTC siguió cayendo mientras duró. No comprar todavía: el primer aviso será un cierre semanal del DXY por debajo de \(level)."
-            }
-            return "BTC no está en zona de suelo según este modelo. Esperar."
-        }
-    }
-
-    private func triggers(row: AnalysisRow) -> [Trigger] {
-        var list: [Trigger] = []
-        list.append(Trigger(
-            title: "Rally fuerte del dólar en los últimos 9 meses",
-            detail: "DXY 26 s: \(Fmt.pct(row.dxyChange26w)). Prepara el escenario del giro.",
-            ok: row.recentDollarRally))
-        if let sma = row.dxySMA13 {
-            let below = row.dxy < sma
-            list.append(Trigger(
-                title: "DXY por debajo de su media de 13 semanas",
-                detail: below
-                    ? "DXY \(Fmt.num(row.dxy)) < media \(Fmt.num(sma))."
-                    : "Necesita cerrar la semana por debajo de \(Fmt.num(sma)) (ahora \(Fmt.num(row.dxy)), \(Fmt.pct(sma / row.dxy - 1)))",
-                ok: below))
-        }
-        list.append(Trigger(
-            title: "Media de 13 semanas del DXY bajando",
-            detail: row.dxySMA13Falling ? "Pendiente negativa: el giro se confirma." : "Todavía sube o está plana.",
-            ok: row.dxySMA13Falling))
-        list.append(Trigger(
-            title: "BTC al menos un 50 % bajo máximos",
-            detail: "Ahora \(Fmt.pct(-row.btcDrawdown)) desde \(Fmt.usd(row.btcATH)). Precio al −50 %: \(Fmt.usd(row.btcATH * 0.5)).",
-            ok: row.btcDrawdown >= 0.5))
-        if let long = row.btcLongSMA {
-            list.append(Trigger(
-                title: "BTC cerca de su media de 200 semanas",
-                detail: "Media \(Fmt.usd(long)); zona ≤ 1,2x: \(Fmt.usd(long * 1.2)). Ahora \(Fmt.num(row.btc / long))x.",
-                ok: row.btc <= long * 1.2))
-        }
-        return list
-    }
 }
 
-struct Trigger {
-    let title: String
-    let detail: String
-    let ok: Bool
-}
-
-private struct TriggerRow: View {
-    let trigger: Trigger
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: trigger.ok ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(trigger.ok ? BuyCall.buy.color : M3.onSurfaceVariant)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(trigger.title).font(.subheadline.weight(.semibold))
-                Text(trigger.detail).font(.caption).foregroundStyle(M3.onSurfaceVariant)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-}
-
+/// Anillo con la puntuación y el veredicto.
 private struct ScoreHeader: View {
-    let score: Double
-    let verdict: Verdict
-    let state: DollarState
-    let date: Date
+    let decision: Decision
+    @ScaledMetric(relativeTo: .largeTitle) private var size = 104
 
     var body: some View {
         HStack(spacing: 20) {
             ZStack {
-                Circle().stroke(M3.surfaceContainerHigh, lineWidth: 12)
+                Circle().stroke(.quaternary, lineWidth: 11)
                 Circle()
-                    .trim(from: 0, to: score / 100)
-                    .stroke(verdict.color, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                    .trim(from: 0, to: min(1, decision.score / 100))
+                    .stroke(decision.call.color.gradient, style: StrokeStyle(lineWidth: 11, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 0) {
-                    Text("\(Int(score.rounded()))").font(.system(size: 34, weight: .bold, design: .rounded))
-                    Text("/ 100").font(.caption2).foregroundStyle(.secondary)
+                    Text("\(decision.displayScore)")
+                        .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    Text("de 100").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 110, height: 110)
+            .frame(width: size, height: size)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(verdict.title)
-                    .font(.system(.title2, design: .rounded, weight: .bold))
-                    .foregroundStyle(verdict.color)
-                Label(state.title, systemImage: "dollarsign.arrow.circlepath")
+                Text(decision.call.headline).font(.title2.bold())
+                Label(decision.dollarState.title, systemImage: "dollarsign.arrow.circlepath")
                     .font(.subheadline)
-                Text("Semana del \(Fmt.date(date))")
-                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Compra desde \(Int(decision.threshold))")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
-    }
-}
-
-private struct ComponentBar: View {
-    let title: String
-    let value: Double
-    let max: Double
-    let color: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.subheadline)
-                Spacer()
-                Text("\(Fmt.num(value, 0)) / \(Fmt.num(max, 0))")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(M3.surfaceContainerHigh)
-                    Capsule().fill(color).frame(width: geo.size.width * min(1, value / max))
-                }
-            }
-            .frame(height: 8)
-        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Puntuación de compra")
+        .accessibilityValue("\(decision.displayScore) de 100. \(decision.call.headline). \(decision.dollarState.title).")
     }
 }

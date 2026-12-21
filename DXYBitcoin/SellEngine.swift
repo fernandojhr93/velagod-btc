@@ -67,7 +67,7 @@ enum SellEngine {
         }
     }
 
-    /// Liquidez neta: −5 % o peor en 13 semanas puntúa completo; +2 % o mejor, cero.
+    /// Liquidez neta: una caída del 5 % o más en 13 semanas puntúa completo; una subida del 2 % o más, cero.
     static func netLiquidityPoints(change13w: Double) -> Double {
         SignalEngine.clamp((0.02 - change13w) / 0.07) * netLiquidityMax
     }
@@ -109,30 +109,12 @@ enum SellEngine {
 
     // MARK: - Señales históricas
 
-    static let signalCooldown = 26
-
+    /// Misma regla que la compra: cruce del umbral con al menos 26 semanas entre señales.
     static func signals(from rows: [AnalysisRow], threshold: Double) -> [SellSignal] {
-        var out: [SellSignal] = []
-        var lastIndex = -signalCooldown - 1
-        var prevScore: Double?
-
-        for (i, r) in rows.enumerated() {
-            guard let s = r.sellScore else { prevScore = nil; continue }
-            let crossed = s >= threshold && (prevScore ?? 0) < threshold
-            if crossed && i - lastIndex > signalCooldown {
-                let r26: Double? = i + 26 < rows.count ? rows[i + 26].btc / r.btc - 1 : nil
-                let r52: Double? = i + 52 < rows.count ? rows[i + 52].btc / r.btc - 1 : nil
-                let end = min(rows.count - 1, i + 52)
-                let next = i < end ? rows[(i + 1)...end].map(\.btc) : []
-                out.append(SellSignal(
-                    date: r.date, btcPrice: r.btc, dxy: r.dxy, score: s,
-                    return26w: r26, return52w: r52,
-                    maxPriceNext52w: next.max(), minPriceNext52w: next.min()
-                ))
-                lastIndex = i
-            }
-            prevScore = s
+        SignalEngine.signalIndices(scores: rows.map(\.sellScore), threshold: threshold).map { i in
+            let r = rows[i]
+            return SellSignal(date: r.date, btcPrice: r.btc, dxy: r.dxy, score: r.sellScore ?? 0,
+                              forward: SignalEngine.forwardStats(rows, from: i), provisional: r.isPartial)
         }
-        return out
     }
 }
