@@ -19,19 +19,21 @@ jobs:
     steps:
       - name: Descargar
         run: |
-          set -eu
+          set -u
           mkdir -p datos && cd datos
           now=$(date +%s)
           UA="Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
           for s in DX-Y.NYB BTC-USD; do
-            curl -fsS -A "$UA" -o "yahoo-$s.json" \
-              "https://query1.finance.yahoo.com/v8/finance/chart/$s?period1=0&period2=$now&interval=1wk&includePrePost=false"
+            curl -fsS --retry 2 -A "$UA" -o "yahoo-$s.json" \
+              "https://query1.finance.yahoo.com/v8/finance/chart/$s?period1=0&period2=$now&interval=1wk&includePrePost=false" \
+              || echo "::warning::Yahoo $s no responde desde GitHub (suele dar 429)"
           done
           for id in WALCL WTREGEN RRPONTSYD; do
-            curl -fsS -A "$UA" -o "fred-$id.csv" "https://fred.stlouisfed.org/graph/fredgraph.csv?id=$id&cosd=2013-01-01"
+            curl -fsS --retry 2 -A "$UA" -o "fred-$id.csv" "https://fred.stlouisfed.org/graph/fredgraph.csv?id=$id&cosd=2013-01-01" \
+              || echo "::warning::FRED $id no responde"
           done
-          curl -fsSL -o frankfurter.json "https://api.frankfurter.dev/v1/2014-01-01..?from=USD&to=EUR,JPY,GBP,CAD,SEK,CHF"
-          curl -fsS -A "$UA" -o coinbase.json "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400"
+          curl -fsS --retry 2L -o frankfurter.json "https://api.frankfurter.dev/v1/2014-01-01..?from=USD&to=EUR,JPY,GBP,CAD,SEK,CHF" || true
+          curl -fsS --retry 2 -A "$UA" -o coinbase.json "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400" || true
           ls -l
 
       - uses: actions/upload-artifact@v4
