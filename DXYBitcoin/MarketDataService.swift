@@ -1,16 +1,60 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
-enum MarketDataError: LocalizedError {
-    case badResponse(String)
+enum MarketDataError: LocalizedError, Equatable {
+    case http(source: String, status: Int)
+    case format(String)
     case empty(String)
+    case implausible(String)
 
     var errorDescription: String? {
         switch self {
-        case .badResponse(let s): return "Respuesta no válida de Yahoo Finance (\(s))."
+        case .http(let source, let status):
+            return status == 429
+                ? "\(source) está limitando las descargas (HTTP 429). Se reintentará más tarde."
+                : "\(source) no respondió bien (HTTP \(status))."
+        case .format(let s): return "Formato inesperado en \(s). Puede que la fuente haya cambiado."
         case .empty(let s): return "Sin datos para \(s)."
+        case .implausible(let s): return "Datos incompletos o desactualizados de \(s); se conservan los guardados."
         }
     }
 }
+
+/// Mensaje en español para cualquier error de descarga (los de URLSession ya vienen traducidos por iOS).
+func spanishDescription(_ error: Error) -> String {
+    if let e = error as? MarketDataError { return e.errorDescription ?? "Error de datos." }
+    if error is DecodingError { return "Formato inesperado en la respuesta. Puede que la fuente haya cambiado." }
+    if let e = error as? URLError {
+        switch e.code {
+        case .notConnectedToInternet, .networkConnectionLost: return "Sin conexión a Internet."
+        case .timedOut: return "La descarga tardó demasiado."
+        case .cancelled: return "Descarga cancelada."
+        default: return "Error de red (\(e.code.rawValue))."
+        }
+    }
+    return error.localizedDescription
+}
+
+/// Cabeceras comunes. Yahoo responde 429 a las peticiones sin un User-Agent de navegador.
+enum HTTP {
+    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+    static let timeout: TimeInterval = 15
+
+    static func get(_ url: URL, source: String, session: URLSession = .shared) async throws -> Data {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw MarketDataError.format(source) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MarketDataError.http(source: source, status: http.statusCode)
+        }
+        return data
+    }
+}
+
+// MARK: - Yahoo Finance
 
 /// Descarga velas semanales del endpoint público de gráficos de Yahoo Finance.
 struct YahooFinanceService {
@@ -19,11 +63,13 @@ struct YahooFinanceService {
 
     private let hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
 
-    func fetchWeekly(symbol: String) async throws -> [PricePoint] {
+    func fetchWeekly(symbol: String, now: Date = Date()) async throws -> [PricePoint] {
         var lastError: Error = MarketDataError.empty(symbol)
         for host in hosts {
+            try Task.checkCancellation()
             do {
-                return try await fetch(symbol: symbol, host: host)
+                let data = try await HTTP.get(Self.url(symbol: symbol, host: host, now: now), source: "Yahoo Finance")
+                return try YahooChartParser.parse(data, symbol: symbol)
             } catch {
                 lastError = error
             }
@@ -31,7 +77,7 @@ struct YahooFinanceService {
         throw lastError
     }
 
-    private func fetch(symbol: String, host: String) async throws -> [PricePoint] {
+    static func url(symbol: String, host: String, now: Date) -> URL {
         var components = URLComponents()
         components.scheme = "https"
         components.host = host
@@ -40,69 +86,76 @@ struct YahooFinanceService {
         // con un periodo explícito sí respeta las velas semanales.
         components.queryItems = [
             URLQueryItem(name: "period1", value: "0"),
-            URLQueryItem(name: "period2", value: String(Int(Date().timeIntervalSince1970))),
+            URLQueryItem(name: "period2", value: String(Int(now.timeIntervalSince1970))),
             URLQueryItem(name: "interval", value: "1wk"),
             URLQueryItem(name: "includePrePost", value: "false")
         ]
-        guard let url = components.url else { throw MarketDataError.badResponse(symbol) }
+        return components.url!
+    }
+}
 
-        // Siempre datos frescos de la red, nunca la caché HTTP del sistema.
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw MarketDataError.badResponse("\(symbol), HTTP \(code)")
+/// Lectura de la respuesta JSON de /v8/finance/chart.
+enum YahooChartParser {
+    static func parse(_ data: Data, symbol: String) throws -> [PricePoint] {
+        let decoded: Response
+        do {
+            decoded = try JSONDecoder().decode(Response.self, from: data)
+        } catch {
+            throw MarketDataError.format("Yahoo Finance (\(symbol))")
         }
-
-        let decoded = try JSONDecoder().decode(YahooChartResponse.self, from: data)
+        if let err = decoded.chart.error, decoded.chart.result?.isEmpty ?? true {
+            throw MarketDataError.format("Yahoo Finance (\(symbol)): \(err.description ?? err.code ?? "error")")
+        }
         guard let result = decoded.chart.result?.first,
               let timestamps = result.timestamp,
-              let closes = result.indicators.quote.first?.close else {
+              let closes = result.indicators?.quote?.first?.close else {
             throw MarketDataError.empty(symbol)
         }
         if let g = result.meta?.dataGranularity, g != "1wk" {
-            throw MarketDataError.badResponse("\(symbol): velas de \(g) en vez de semanales")
+            throw MarketDataError.format("Yahoo Finance (\(symbol)): velas de \(g) en vez de semanales")
         }
-
         var points: [PricePoint] = []
         points.reserveCapacity(timestamps.count)
         for (i, ts) in timestamps.enumerated() where i < closes.count {
-            if let c = closes[i], c > 0 {
+            if let c = closes[i], c > 0, c.isFinite {
                 points.append(PricePoint(date: Date(timeIntervalSince1970: TimeInterval(ts)), close: c))
             }
         }
         guard !points.isEmpty else { throw MarketDataError.empty(symbol) }
-        return points
+        return points.sorted { $0.date < $1.date }
+    }
+
+    private struct Response: Decodable {
+        struct Chart: Decodable {
+            let result: [Result]?
+            let error: APIError?
+        }
+        struct APIError: Decodable {
+            let code: String?
+            let description: String?
+        }
+        struct Meta: Decodable {
+            let dataGranularity: String?
+        }
+        struct Result: Decodable {
+            let meta: Meta?
+            let timestamp: [Int]?
+            let indicators: Indicators?
+        }
+        struct Indicators: Decodable {
+            let quote: [Quote]?
+        }
+        struct Quote: Decodable {
+            let close: [Double?]?
+        }
+        let chart: Chart
     }
 }
 
-private struct YahooChartResponse: Decodable {
-    struct Chart: Decodable {
-        let result: [Result]?
-    }
-    struct Meta: Decodable {
-        let dataGranularity: String?
-    }
-    struct Result: Decodable {
-        let meta: Meta?
-        let timestamp: [Int]?
-        let indicators: Indicators
-    }
-    struct Indicators: Decodable {
-        let quote: [Quote]
-    }
-    struct Quote: Decodable {
-        let close: [Double?]?
-    }
-    let chart: Chart
-}
+// MARK: - FRED (liquidez de la Fed)
 
 /// Liquidez neta de la Fed desde FRED (CSV público, sin clave):
-/// balance de la Fed (WALCL) − cuenta del Tesoro (WTREGEN) − repos inversos (RRPONTSYD).
-/// Es la medida de liquidez en dólares que mejor ha acompañado a BTC desde 2020.
+/// balance de la Fed (WALCL) menos cuenta del Tesoro (WTREGEN) menos repos inversos (RRPONTSYD).
 struct FredLiquidityService {
     static let balanceSheet = "WALCL"
     static let treasuryAccount = "WTREGEN"
@@ -148,14 +201,8 @@ struct FredLiquidityService {
             URLQueryItem(name: "id", value: series),
             URLQueryItem(name: "cosd", value: "2013-01-01")
         ]
-        guard let url = components.url else { throw MarketDataError.badResponse(series) }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let text = String(data: data, encoding: .utf8) else {
-            throw MarketDataError.badResponse("FRED \(series)")
-        }
+        let data = try await HTTP.get(components.url!, source: "FRED")
+        guard let text = String(data: data, encoding: .utf8) else { throw MarketDataError.format("FRED \(series)") }
         let points = Self.parseCSV(text)
         guard !points.isEmpty else { throw MarketDataError.empty("FRED \(series)") }
         return points
@@ -163,15 +210,11 @@ struct FredLiquidityService {
 
     /// CSV "fecha,valor" con cabecera; los huecos vienen como "." o vacíos.
     static func parseCSV(_ text: String) -> [PricePoint] {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyy-MM-dd"
         var out: [PricePoint] = []
         for line in text.split(whereSeparator: \.isNewline).dropFirst() {
             let parts = line.split(separator: ",", omittingEmptySubsequences: false)
             guard parts.count >= 2,
-                  let date = formatter.date(from: parts[0].trimmingCharacters(in: .whitespaces)),
+                  let date = DayParser.date(parts[0].trimmingCharacters(in: .whitespaces)),
                   let value = Double(parts[1].trimmingCharacters(in: .whitespaces)) else { continue }
             out.append(PricePoint(date: date, close: value))
         }
@@ -179,7 +222,24 @@ struct FredLiquidityService {
     }
 }
 
-/// Une las series por semana ISO (UTC). Si hay duplicados en una semana se queda el último dato.
+/// Fechas "aaaa-mm-dd" en UTC.
+enum DayParser {
+    private static let calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }()
+
+    static func date(_ s: String) -> Date? {
+        let p = s.split(separator: "-")
+        guard p.count == 3, let y = Int(p[0]), let m = Int(p[1]), let d = Int(p[2]) else { return nil }
+        return calendar.date(from: DateComponents(year: y, month: m, day: d))
+    }
+}
+
+// MARK: - Series semanales
+
+/// Une las series por semana ISO (UTC). Si hay varios datos en una semana se queda el último.
 enum SeriesAligner {
     private static let calendar: Calendar = {
         var c = Calendar(identifier: .iso8601)
@@ -197,7 +257,7 @@ enum SeriesAligner {
         return map
     }
 
-    /// Una serie con un dato por semana (el último), ordenada.
+    /// Una serie con un dato por semana (el último), fechado el lunes y ordenada.
     static func weekly(_ s: [PricePoint]) -> [PricePoint] {
         bucket(s).map { PricePoint(date: $0.key, close: $0.value) }.sorted { $0.date < $1.date }
     }
@@ -216,57 +276,43 @@ enum SeriesAligner {
             return WeekRow(date: week, dxy: d[week]!, btc: b[week]!, liquidity: value)
         }
     }
+
+    /// Añade a `base` las semanas de `extra` desde la última semana de `base` (incluida, porque
+    /// podía estar a medias). El histórico ya guardado no se reescribe.
+    static func extend(_ base: [PricePoint], with extra: [PricePoint]) -> [PricePoint] {
+        let baseWeekly = weekly(base)
+        guard let lastWeek = baseWeekly.last?.date else { return weekly(extra) }
+        let kept = baseWeekly.filter { $0.date < lastWeek }
+        let added = weekly(extra).filter { $0.date >= lastWeek }
+        guard !added.isEmpty else { return baseWeekly }
+        return kept + added
+    }
 }
 
-/// Caché en disco para que la app funcione sin conexión.
-enum MarketCache {
-    struct Payload: Codable {
-        let dxy: [PricePoint]
-        let btc: [PricePoint]
-        /// Liquidez neta de la Fed (semanal, miles de millones de USD). Opcional: si FRED falla, la app sigue.
-        var liquidity: [PricePoint]? = nil
-        let fetchedAt: Date
+/// Comprobaciones antes de aceptar una descarga y sobrescribir la caché.
+enum SeriesValidator {
+    struct Rules {
+        let name: String
+        let minWeeks: Int
+        let earliestStart: Date
+        let maxAge: TimeInterval
+        let range: ClosedRange<Double>
     }
 
-    private static var url: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("market-weekly.json")
-    }
+    static let dxy = Rules(name: "el DXY", minWeeks: 400, earliestStart: DayParser.date("2014-09-15")!,
+                           maxAge: 21 * 86_400, range: 50...200)
+    static let btc = Rules(name: "Bitcoin", minWeeks: 400, earliestStart: DayParser.date("2015-08-01")!,
+                           maxAge: 14 * 86_400, range: 50...10_000_000)
 
-    static func load() -> Payload? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(Payload.self, from: data)
-    }
-
-    static func save(_ payload: Payload) {
-        if let data = try? JSONEncoder().encode(payload) {
-            try? data.write(to: url, options: .atomic)
+    /// Lanza `.implausible` si la serie es corta, empieza tarde, está desactualizada o tiene valores absurdos.
+    static func validate(_ points: [PricePoint], _ rules: Rules, now: Date = Date()) throws {
+        let weeks = SeriesAligner.weekly(points)
+        guard weeks.count >= rules.minWeeks,
+              let first = weeks.first, let last = weeks.last,
+              first.date <= rules.earliestStart,
+              now.timeIntervalSince(last.date) <= rules.maxAge,
+              weeks.allSatisfy({ rules.range.contains($0.close) }) else {
+            throw MarketDataError.implausible(rules.name)
         }
-    }
-}
-
-/// Descarga completa (DXY + BTC + liquidez), guarda en caché y analiza. Se usa en primer plano y en segundo plano.
-enum MarketUpdater {
-    static func fetch() async throws -> MarketCache.Payload {
-        let service = YahooFinanceService()
-        async let d = service.fetchWeekly(symbol: YahooFinanceService.dxySymbol)
-        async let b = service.fetchWeekly(symbol: YahooFinanceService.btcSymbol)
-        async let l = fetchLiquidity()
-        let (dxy, btc) = try await (d, b)
-        // La liquidez no es imprescindible: si FRED falla se reutiliza la guardada.
-        let freshLiquidity = await l
-        let liquidity = freshLiquidity ?? MarketCache.load()?.liquidity
-        let payload = MarketCache.Payload(dxy: dxy, btc: btc, liquidity: liquidity, fetchedAt: Date())
-        MarketCache.save(payload)
-        return payload
-    }
-
-    private static func fetchLiquidity() async -> [PricePoint]? {
-        try? await FredLiquidityService().fetchNetLiquidity()
-    }
-
-    static func analyze(_ payload: MarketCache.Payload, params: EngineParams) -> AnalysisResult {
-        SignalEngine.analyze(SeriesAligner.align(dxy: payload.dxy, btc: payload.btc, liquidity: payload.liquidity),
-                             params: params)
     }
 }

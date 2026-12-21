@@ -1,75 +1,51 @@
-import SwiftUI
+import Foundation
 
+/// Formato de números, precios y fechas. Las fechas de las velas son el lunes a las 00:00 UTC,
+/// así que se muestran en UTC: en zonas horarias de América saldrían como el domingo anterior.
 enum Fmt {
+    nonisolated(unsafe) static var locale: Locale = .autoupdatingCurrent
+
+    private static let utc = TimeZone(identifier: "UTC")!
+
     static func usd(_ v: Double) -> String {
-        v.formatted(.currency(code: "USD").precision(.fractionLength(0)))
+        v.formatted(.currency(code: "USD").precision(.fractionLength(0)).locale(locale))
     }
+
     static func num(_ v: Double, _ decimals: Int = 2) -> String {
-        v.formatted(.number.precision(.fractionLength(decimals)))
+        v.formatted(.number.precision(.fractionLength(decimals)).locale(locale))
     }
+
+    /// Porcentaje con signo "+" si es positivo. Sin dato: "sin datos".
     static func pct(_ v: Double?, signed: Bool = true) -> String {
-        guard let v else { return "–" }
-        let s = v.formatted(.percent.precision(.fractionLength(1)))
+        guard let v else { return "sin datos" }
+        let s = v.formatted(.percent.precision(.fractionLength(1)).locale(locale))
         return signed && v > 0 ? "+" + s : s
     }
+
+    /// Fecha de una vela semanal ("21 dic 2026").
     static func date(_ d: Date) -> String {
-        d.formatted(.dateTime.day().month(.abbreviated).year())
+        var style = Date.FormatStyle.dateTime.day().month(.abbreviated).year()
+        style.timeZone = utc
+        style.locale = locale
+        return d.formatted(style)
     }
-    /// Miles de millones de USD expresados en billones (10^12), p. ej. "6,15 bill. $".
+
+    /// Antigüedad de una descarga ("hace 5 minutos").
+    static func relative(_ d: Date) -> String {
+        d.formatted(.relative(presentation: .named).locale(locale))
+    }
+
+    /// Miles de millones de USD expresados en billones (10^12), por ejemplo "6,15 bill. $".
     static func trillions(_ billions: Double) -> String {
         "\(num(billions / 1_000)) bill. $"
     }
+
+    /// Etiqueta corta del eje de BTC: 500, 1,5k, 20k, 100k.
     static func shortBTC(_ v: Double) -> String {
-        if v >= 1000 { return "\(Int(v / 1000))k" }
-        if v >= 1 { return "\(Int(v))" }
-        return Fmt.num(v, 2)
-    }
-}
-
-extension Verdict {
-    var color: Color {
-        switch self {
-        case .strongBuy: return BuyCall.buy.color
-        case .accumulate: return BuyCall.buyGradually.color
-        case .neutral: return BuyCall.waitClose.color
-        case .wait: return BuyCall.wait.color
+        if v >= 1000 {
+            return (v / 1000).formatted(.number.precision(.fractionLength(0...1)).locale(locale)) + "k"
         }
-    }
-}
-
-extension Regime {
-    var color: Color {
-        switch self {
-        case .normal: return .clear
-        case .dollarUpBTCDown: return .red.opacity(0.16)
-        case .dollarUpBTCUp: return .gray.opacity(0.22)
-        }
-    }
-}
-
-enum Palette {
-    static let dxy = M3.primary
-    static let btc = M3.bitcoin
-    static let buy = BuyCall.buy.color
-    static let sell = SellCall.sell.color
-    static let liquidity = Color(UIColor(hex: 0x00897B))
-}
-
-extension PillarStatus {
-    /// En "¿Vendo?" un pilar "bueno" es el que empuja a vender: se pinta como alerta.
-    var sellIcon: String {
-        switch self {
-        case .good: return "flame.fill"
-        case .partial: return "circle.lefthalf.filled"
-        case .bad: return "minus.circle.fill"
-        }
-    }
-
-    var sellColor: Color {
-        switch self {
-        case .good: return SellCall.sell.color
-        case .partial: return SellCall.sellGradually.color
-        case .bad: return SellCall.hold.color
-        }
+        if v >= 1 { return v.rounded().formatted(.number.precision(.fractionLength(0)).locale(locale)) }
+        return num(v, 2)
     }
 }

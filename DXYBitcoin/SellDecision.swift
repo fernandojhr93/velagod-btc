@@ -1,7 +1,7 @@
-import SwiftUI
+import Foundation
 
 /// Respuesta directa a "¿vendo o mantengo?", derivada de la puntuación de venta.
-enum SellCall: String {
+enum SellCall: String, Codable, CaseIterable {
     case sell, sellGradually, watch, hold
 
     init(score: Double, sellThreshold: Double) {
@@ -53,15 +53,6 @@ enum SellCall: String {
         case .hold: return "lock.shield.fill"
         }
     }
-
-    var color: Color {
-        switch self {
-        case .sell: return Color(UIColor(hex: 0xD93025))
-        case .sellGradually: return Color(UIColor(hex: 0xE37400))
-        case .watch: return Color(UIColor(hex: 0xB06000))
-        case .hold: return Color(UIColor(hex: 0x1E8E3E))
-        }
-    }
 }
 
 /// Un tramo del plan de venta escalonado.
@@ -87,6 +78,10 @@ struct SellDecision {
     let usesLiquidity: Bool
     /// Precio que rompería la media de 20 semanas: el aviso de que la tendencia se gira.
     let trendStop: Double?
+    /// La semana todavía no ha cerrado: el veredicto puede cambiar hasta el domingo.
+    let isProvisional: Bool
+
+    var displayScore: Int { ScoreText.display(score) }
 
     /// Precio de venta recomendado: el del primer tramo que falta por activar.
     var recommendedPrice: Double? {
@@ -113,6 +108,7 @@ struct SellDecision {
         date = row.date
         usesLiquidity = row.liquidityChange13w != nil
         trendStop = row.btcSMA20
+        isProvisional = row.isPartial
         tranches = plan
         pillars = SellDecision.pillars(row: row, sell: sell, state: comps.dollarState)
         triggers = SellDecision.triggers(row: row, state: comps.dollarState)
@@ -183,7 +179,7 @@ struct SellDecision {
         }
         list.append(Trigger(
             title: "BTC a menos de un 10 % de su máximo",
-            detail: "Máximo \(Fmt.usd(row.btcATH)); a −10 %: \(Fmt.usd(row.btcATH * 0.9)).",
+            detail: "Máximo \(Fmt.usd(row.btcATH)); un 10 % por debajo: \(Fmt.usd(row.btcATH * 0.9)).",
             ok: row.btcDrawdown <= 0.10))
         list.append(Trigger(
             title: "Subida de más del 60 % en 26 semanas",
@@ -227,8 +223,7 @@ struct SellDecision {
             }
             return s
         case .watch, .hold:
-            let missing = Int((threshold - score).rounded(.up))
-            var s = "Faltan \(missing) puntos para la zona de venta (\(Int(threshold)))."
+            var s = ScoreText.missingSentence(score: score, threshold: threshold, zone: "venta")
             if let p = pending, let price = p.target.price {
                 s += " Con el dólar y la liquidez como ahora, el primer tramo de venta llegaría hacia \(Fmt.usd(price)) (\(Fmt.pct(price / row.btc - 1)))."
             } else if pending?.target == .unreachable {

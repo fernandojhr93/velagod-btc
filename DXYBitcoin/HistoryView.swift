@@ -10,81 +10,96 @@ struct HistoryView: View {
     @State private var side: HistorySide = .buy
 
     var body: some View {
-        M3Screen {
-            Picker("Tipo de señal", selection: $side) {
-                ForEach(HistorySide.allCases) { Text($0.rawValue).tag($0) }
+        List {
+            Section {
+                Picker("Tipo de señal", selection: $side) {
+                    ForEach(HistorySide.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
-            .pickerStyle(.segmented)
-
-            if let result = store.result, side == .sell {
-                sellHistory(result)
-            } else if let result = store.result {
-                let signals = result.signals
-                let r52 = signals.compactMap(\.return52w)
-
-                M3Card(title: "Resumen del backtest", systemImage: "chart.line.uptrend.xyaxis") {
-                    InfoRow(label: "Señales históricas", value: "\(signals.count)")
-                    if !r52.isEmpty {
-                        let wins = r52.filter { $0 > 0 }.count
-                        InfoRow(label: "En positivo a 52 semanas", value: "\(wins) de \(r52.count)")
-                        InfoRow(label: "Rentabilidad media a 52 s", value: Fmt.pct(r52.reduce(0, +) / Double(r52.count)))
-                        InfoRow(label: "Mediana a 52 s", value: Fmt.pct(median(r52)))
-                    }
-                    Text("Señal: primera semana en que la puntuación supera \(Int(result.params.buyThreshold)), con al menos 26 semanas entre señales. Es un ajuste sobre datos pasados (pocos ciclos): úsalo como contexto, no como garantía.")
-                        .font(.caption)
-                        .foregroundStyle(M3.onSurfaceVariant)
-                }
-
-                Text("Señales, más recientes primero")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(M3.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 4)
-                if signals.isEmpty {
-                    M3Card { Text("Ninguna con los ajustes actuales.").foregroundStyle(M3.onSurfaceVariant) }
-                }
-                ForEach(signals.reversed()) { s in
-                    M3Card { SignalRow(signal: s) }
+            if let result = store.result {
+                switch side {
+                case .buy: buyHistory(result)
+                case .sell: sellHistory(result)
                 }
             }
         }
         .navigationTitle("Histórico")
+        .sensoryFeedback(.selection, trigger: side)
         .commonToolbar()
+    }
+
+    @ViewBuilder
+    private func buyHistory(_ result: AnalysisResult) -> some View {
+        let signals = result.signals
+        let r52 = signals.compactMap(\.return52w)
+        Section {
+            LabeledContent("Señales históricas", value: "\(signals.count)")
+            if !r52.isEmpty {
+                LabeledContent("En positivo a 52 semanas", value: "\(r52.filter { $0 > 0 }.count) de \(r52.count)")
+                LabeledContent("Rentabilidad media a 52 semanas", value: Fmt.pct(r52.reduce(0, +) / Double(r52.count)))
+                LabeledContent("Mediana a 52 semanas", value: Fmt.pct(median(r52)))
+            }
+        } header: {
+            Text("Resumen del backtest")
+        } footer: {
+            Text("Señal: primera semana en que la puntuación llega a \(Int(result.params.buyThreshold)) viniendo de abajo, con al menos 26 semanas entre señales. Es un ajuste sobre datos pasados (pocos ciclos): úsalo como contexto, no como garantía.")
+        }
+        .monospacedDigit()
+
+        Section("Señales, más recientes primero") {
+            if signals.isEmpty {
+                Text("Ninguna con los ajustes actuales.").foregroundStyle(.secondary)
+            }
+            ForEach(signals.reversed()) { s in
+                SignalRow(date: s.date, price: s.btcPrice, dxy: s.dxy, score: s.score, provisional: s.provisional,
+                          isSell: false, metrics: [
+                            Metric(title: "26 semanas", value: s.return26w, goodWhenPositive: true),
+                            Metric(title: "52 semanas", value: s.return52w, goodWhenPositive: true),
+                            Metric(title: s.forward.windowComplete ? "Peor caída" : "Peor caída hasta hoy",
+                                   value: s.worstDrawdown, goodWhenPositive: true),
+                          ])
+            }
+        }
     }
 
     @ViewBuilder
     private func sellHistory(_ result: AnalysisResult) -> some View {
         let signals = result.sellSignals
         let r52 = signals.compactMap(\.return52w)
-        let avoided = signals.compactMap { s in s.minPriceNext52w.map { $0 / s.btcPrice - 1 } }
-
-        M3Card(title: "Resumen del backtest de venta", systemImage: "chart.line.downtrend.xyaxis") {
-            InfoRow(label: "Señales de venta", value: "\(signals.count)")
+        let avoided = signals.compactMap(\.avoidedDrop)
+        Section {
+            LabeledContent("Señales de venta", value: "\(signals.count)")
             if !r52.isEmpty {
-                let wins = r52.filter { $0 < 0 }.count
-                InfoRow(label: "BTC más barato a 52 semanas", value: "\(wins) de \(r52.count)")
-                InfoRow(label: "Mediana a 52 s", value: Fmt.pct(median(r52)))
+                LabeledContent("BTC más barato a 52 semanas", value: "\(r52.filter { $0 < 0 }.count) de \(r52.count)")
+                LabeledContent("Mediana a 52 semanas", value: Fmt.pct(median(r52)))
             }
             if !avoided.isEmpty {
-                InfoRow(label: "Caída media evitada (mínimo a 52 s)", value: Fmt.pct(avoided.reduce(0, +) / Double(avoided.count)))
+                LabeledContent("Caída media evitada", value: Fmt.pct(avoided.reduce(0, +) / Double(avoided.count)))
             }
-            Text("Señal: primera semana en que la puntuación de venta supera \(Int(result.params.sellThreshold)), con al menos 26 semanas entre señales. Una buena señal de venta va seguida de precios más bajos. La liquidez de la Fed solo puntúa cuando hay datos; en el resto se usa el dólar. Pocos ciclos: contexto, no garantía.")
-                .font(.caption)
-                .foregroundStyle(M3.onSurfaceVariant)
+        } header: {
+            Text("Resumen del backtest de venta")
+        } footer: {
+            Text("Señal: primera semana en que la puntuación de venta llega a \(Int(result.params.sellThreshold)) viniendo de abajo, con al menos 26 semanas entre señales. Una buena señal de venta va seguida de precios más bajos. La liquidez de la Fed solo puntúa cuando hay datos; en el resto se usa el dólar. Pocos ciclos: contexto, no garantía.")
         }
+        .monospacedDigit()
 
-        Text("Señales de venta, más recientes primero")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(M3.primary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 4)
-            .padding(.top, 4)
-        if signals.isEmpty {
-            M3Card { Text("Ninguna con los ajustes actuales.").foregroundStyle(M3.onSurfaceVariant) }
-        }
-        ForEach(signals.reversed()) { s in
-            M3Card { SellSignalRow(signal: s) }
+        Section("Señales de venta, más recientes primero") {
+            if signals.isEmpty {
+                Text("Ninguna con los ajustes actuales.").foregroundStyle(.secondary)
+            }
+            ForEach(signals.reversed()) { s in
+                SignalRow(date: s.date, price: s.btcPrice, dxy: s.dxy, score: s.score, provisional: s.provisional,
+                          isSell: true, metrics: [
+                            Metric(title: "26 semanas", value: s.return26w, goodWhenPositive: false),
+                            Metric(title: "52 semanas", value: s.return52w, goodWhenPositive: false),
+                            Metric(title: "Caída evitada", value: s.avoidedDrop, goodWhenPositive: false),
+                            Metric(title: "Subida perdida", value: s.missedGain, goodWhenPositive: false),
+                          ])
+            }
         }
     }
 
@@ -95,90 +110,75 @@ struct HistoryView: View {
     }
 }
 
-private struct SignalRow: View {
-    let signal: BuySignal
+private struct Metric: Identifiable {
+    var id: String { title }
+    let title: String
+    let value: Double?
+    /// En una compra, subir es bueno (verde); en una venta, que el precio baje después es un acierto.
+    let goodWhenPositive: Bool
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "arrowtriangle.up.fill").foregroundStyle(Palette.buy)
-                Text(Fmt.date(signal.date)).font(.headline)
-                Spacer()
-                Text("Punt. \(Int(signal.score.rounded()))")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Palette.buy.opacity(0.15), in: Capsule())
-            }
-            HStack {
-                Text("BTC \(Fmt.usd(signal.btcPrice))")
-                Spacer()
-                Text("DXY \(Fmt.num(signal.dxy))").foregroundStyle(.secondary)
-            }
-            .font(.subheadline)
-            HStack(spacing: 16) {
-                metric("26 s", signal.return26w)
-                metric("52 s", signal.return52w)
-                if let m = signal.minPriceNext52w {
-                    metric("Peor caída después", m / signal.btcPrice - 1)
-                }
-            }
-            .font(.caption)
-        }
-        .monospacedDigit()
-    }
-
-    private func metric(_ title: String, _ v: Double?) -> some View {
-        VStack(alignment: .leading) {
-            Text(title).foregroundStyle(.secondary)
-            Text(v == nil ? "pendiente" : Fmt.pct(v))
-                .foregroundStyle(v.map { $0 >= 0 ? BuyCall.buy.color : BuyCall.wait.color } ?? M3.onSurfaceVariant)
-                .fontWeight(.semibold)
-        }
+    var color: Color {
+        guard let v = value, v != 0 else { return .secondary }
+        return (v > 0) == goodWhenPositive ? .green : .red
     }
 }
 
-private struct SellSignalRow: View {
-    let signal: SellSignal
+private struct SignalRow: View {
+    let date: Date
+    let price: Double
+    let dxy: Double
+    let score: Double
+    let provisional: Bool
+    let isSell: Bool
+    let metrics: [Metric]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "arrowtriangle.down.fill").foregroundStyle(Palette.sell)
-                Text(Fmt.date(signal.date)).font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: isSell ? "arrowtriangle.down.fill" : "arrowtriangle.up.fill")
+                    .foregroundStyle(isSell ? Palette.sell : Palette.buy)
+                    .accessibilityHidden(true)
+                Text(Fmt.date(date)).font(.headline)
                 Spacer()
-                Text("Punt. \(Int(signal.score.rounded()))")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Palette.sell.opacity(0.15), in: Capsule())
+                Text("Puntuación \(ScoreText.display(score))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if provisional {
+                Label("Provisional: la semana aún no ha cerrado", systemImage: "clock.badge")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
             }
             HStack {
-                Text("BTC \(Fmt.usd(signal.btcPrice))")
+                Text("BTC \(Fmt.usd(price))")
                 Spacer()
-                Text("DXY \(Fmt.num(signal.dxy))").foregroundStyle(.secondary)
+                Text("DXY \(Fmt.num(dxy))").foregroundStyle(.secondary)
             }
             .font(.subheadline)
-            HStack(spacing: 16) {
-                metric("26 s", signal.return26w)
-                metric("52 s", signal.return52w)
-                if let m = signal.minPriceNext52w {
-                    metric("Caída evitada", m / signal.btcPrice - 1)
-                }
-                if let m = signal.maxPriceNext52w {
-                    metric("Subida perdida", max(0, m / signal.btcPrice - 1))
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 16) { metricViews }
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                    GridRow { ForEach(metrics.prefix(2)) { metricView($0) } }
+                    GridRow { ForEach(metrics.dropFirst(2)) { metricView($0) } }
                 }
             }
-            .font(.caption)
         }
         .monospacedDigit()
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isSell ? "Señal de venta del \(Fmt.date(date))" : "Señal de compra del \(Fmt.date(date))")
     }
 
-    /// En una venta, que el precio baje después es un acierto (verde).
-    private func metric(_ title: String, _ v: Double?) -> some View {
-        VStack(alignment: .leading) {
-            Text(title).foregroundStyle(.secondary)
-            Text(v == nil ? "pendiente" : Fmt.pct(v))
-                .foregroundStyle(v.map { $0 <= 0 ? BuyCall.buy.color : BuyCall.wait.color } ?? M3.onSurfaceVariant)
-                .fontWeight(.semibold)
+    @ViewBuilder private var metricViews: some View {
+        ForEach(metrics) { metricView($0) }
+    }
+
+    private func metricView(_ m: Metric) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(m.title).font(.caption).foregroundStyle(.secondary)
+            Text(m.value == nil ? "pendiente" : Fmt.pct(m.value))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(m.color)
         }
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Cierre de una vela (semanal) de un activo.
+/// Cierre de una vela (semanal o diaria) de un activo.
 struct PricePoint: Codable, Hashable {
     let date: Date
     let close: Double
@@ -11,8 +11,16 @@ struct WeekRow: Hashable {
     let date: Date
     let dxy: Double
     let btc: Double
-    /// Liquidez neta de la Fed en miles de millones de USD (balance − TGA − repos inversos), si hay datos.
+    /// Liquidez neta de la Fed en miles de millones de USD (balance menos TGA menos repos inversos), si hay datos.
     var liquidity: Double? = nil
+}
+
+/// De dónde salen los datos de una serie.
+enum DataSource: String, Codable, Hashable {
+    /// Yahoo Finance (DX-Y.NYB y BTC-USD): la fuente principal.
+    case yahoo
+    /// Fuentes de respaldo: DXY calculado con los tipos del BCE (Frankfurter) y BTC de Coinbase.
+    case alternative
 }
 
 /// Régimen del dólar, igual que las bandas del gráfico de referencia.
@@ -23,7 +31,7 @@ enum Regime: String {
 }
 
 /// Estado del dólar desde el punto de vista de la señal.
-enum DollarState: String {
+enum DollarState: String, Codable {
     case squeezing          // el DXY aprieta: sube fuerte y no gira
     case firm               // DXY firme, por encima de su media y subiendo
     case neutral            // sin presión clara
@@ -80,6 +88,8 @@ struct AnalysisRow: Identifiable, Hashable {
     /// Datos fijos de la semana para recalcular la puntuación de venta a otro precio.
     let sellContext: SellContext?
     let sell: SellComponents?
+    /// La semana todavía no ha cerrado: sus cierres pueden cambiar hasta el domingo.
+    let isPartial: Bool
 
     var score: Double? { components?.total }
     var sellScore: Double? { sell?.total }
@@ -92,45 +102,31 @@ struct RegimeSegment: Identifiable, Hashable {
     let regime: Regime
 }
 
+/// Lo que pasó con BTC en las 52 semanas siguientes a una señal.
+struct ForwardStats: Hashable {
+    let return26w: Double?
+    let return52w: Double?
+    /// Mínimo y máximo de los cierres semanales posteriores (hasta 52 semanas o hasta hoy).
+    let minPriceNext52w: Double?
+    let maxPriceNext52w: Double?
+    /// Ya han pasado las 52 semanas: el mínimo y el máximo son definitivos.
+    let windowComplete: Bool
+}
+
 struct BuySignal: Identifiable, Hashable {
     var id: Date { date }
     let date: Date
     let btcPrice: Double
     let dxy: Double
     let score: Double
-    let return26w: Double?
-    let return52w: Double?
-    let minPriceNext52w: Double?
-}
+    let forward: ForwardStats
+    /// Señal de la semana en curso: puede desaparecer si la puntuación baja antes del cierre.
+    let provisional: Bool
 
-enum Verdict: String {
-    case strongBuy, accumulate, neutral, wait
-
-    /// Mayor es mejor para comprar.
-    var rank: Int {
-        switch self {
-        case .wait: return 0
-        case .neutral: return 1
-        case .accumulate: return 2
-        case .strongBuy: return 3
-        }
-    }
-
-    init(score: Double, buyThreshold: Double) {
-        if score >= buyThreshold + 10 { self = .strongBuy }
-        else if score >= buyThreshold { self = .accumulate }
-        else if score >= buyThreshold - 25 { self = .neutral }
-        else { self = .wait }
-    }
-
-    var title: String {
-        switch self {
-        case .strongBuy: return "Compra fuerte"
-        case .accumulate: return "Zona de acumulación"
-        case .neutral: return "Neutral: vigilar"
-        case .wait: return "Esperar"
-        }
-    }
+    var return26w: Double? { forward.return26w }
+    var return52w: Double? { forward.return52w }
+    /// Peor caída tras la señal (0 o negativa). Si el precio nunca bajó del de la señal, es 0.
+    var worstDrawdown: Double? { forward.minPriceNext52w.map { min(0, $0 / btcPrice - 1) } }
 }
 
 /// Señal histórica de venta: primera semana en que la puntuación de venta supera el umbral.
@@ -140,12 +136,15 @@ struct SellSignal: Identifiable, Hashable {
     let btcPrice: Double
     let dxy: Double
     let score: Double
-    let return26w: Double?
-    let return52w: Double?
-    /// Máximo posterior en 52 semanas: cuánto recorrido quedaba tras la señal.
-    let maxPriceNext52w: Double?
-    /// Mínimo posterior en 52 semanas: la caída que se evitaba vendiendo.
-    let minPriceNext52w: Double?
+    let forward: ForwardStats
+    let provisional: Bool
+
+    var return26w: Double? { forward.return26w }
+    var return52w: Double? { forward.return52w }
+    /// Caída que se evitaba vendiendo (0 o negativa).
+    var avoidedDrop: Double? { forward.minPriceNext52w.map { min(0, $0 / btcPrice - 1) } }
+    /// Subida que se dejaba por el camino (0 o positiva).
+    var missedGain: Double? { forward.maxPriceNext52w.map { max(0, $0 / btcPrice - 1) } }
 }
 
 struct AnalysisResult {
@@ -173,6 +172,12 @@ struct EngineParams: Equatable, Codable {
 
     init() {}
 
+    init(strongDollarThreshold: Double = 0.04, buyThreshold: Double = 60, sellThreshold: Double = 60) {
+        self.strongDollarThreshold = strongDollarThreshold
+        self.buyThreshold = buyThreshold
+        self.sellThreshold = sellThreshold
+    }
+
     // Decodificación tolerante: los ajustes guardados por versiones anteriores no tienen sellThreshold.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -181,15 +186,15 @@ struct EngineParams: Equatable, Codable {
         sellThreshold = try c.decodeIfPresent(Double.self, forKey: .sellThreshold) ?? 60
     }
 
-    static func stored() -> EngineParams {
-        guard let data = UserDefaults.standard.data(forKey: key),
+    static func stored(_ defaults: UserDefaults = .standard) -> EngineParams {
+        guard let data = defaults.data(forKey: key),
               let p = try? JSONDecoder().decode(EngineParams.self, from: data) else { return EngineParams() }
         return p
     }
 
-    func save() {
+    func save(_ defaults: UserDefaults = .standard) {
         if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.key)
+            defaults.set(data, forKey: Self.key)
         }
     }
 }

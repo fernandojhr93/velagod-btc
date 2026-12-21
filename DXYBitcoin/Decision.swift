@@ -1,7 +1,8 @@
-import SwiftUI
+import Foundation
 
 /// Respuesta directa a "¿compro o espero?", derivada de la puntuación del modelo.
-enum BuyCall: String {
+/// Es el único veredicto de compra: lo usan "¿Compro?", "Señal" y los avisos.
+enum BuyCall: String, Codable, CaseIterable {
     case buy, buyGradually, waitClose, wait
 
     init(score: Double, buyThreshold: Double) {
@@ -53,15 +54,6 @@ enum BuyCall: String {
         case .wait: return "hand.raised.fill"
         }
     }
-
-    var color: Color {
-        switch self {
-        case .buy: return Color(UIColor(hex: 0x1E8E3E))
-        case .buyGradually: return Color(UIColor(hex: 0x00897B))
-        case .waitClose: return Color(UIColor(hex: 0xE37400))
-        case .wait: return Color(UIColor(hex: 0xD93025))
-        }
-    }
 }
 
 /// Estado de cada pilar de la decisión.
@@ -76,30 +68,62 @@ enum PillarStatus {
         }
     }
 
-    var color: Color {
+    var accessibilityText: String {
         switch self {
-        case .good: return BuyCall.buy.color
-        case .partial: return BuyCall.waitClose.color
-        case .bad: return BuyCall.wait.color
+        case .good: return "A favor"
+        case .partial: return "A medias"
+        case .bad: return "En contra"
         }
     }
 }
 
-struct Pillar: Identifiable {
+struct Pillar: Identifiable, Hashable {
     var id: String { title }
     let title: String
     let detail: String
     let status: PillarStatus
 }
 
-/// Todo lo que la pestaña "¿Compro?" y los avisos necesitan saber.
+/// Una condición concreta del patrón, con el nivel que tiene que romperse.
+struct Trigger: Identifiable, Hashable {
+    var id: String { title }
+    let title: String
+    let detail: String
+    let ok: Bool
+}
+
+/// Puntuaciones en pantalla: se redondean hacia abajo para que "60" signifique de verdad 60 o más
+/// (con 59,6 se ve 59 y "Falta 1 punto", nunca "60" con el veredicto de esperar).
+enum ScoreText {
+    static func display(_ score: Double) -> Int { Int(score.rounded(.down)) }
+
+    /// Puntos que faltan para llegar al umbral (redondeados hacia arriba).
+    static func missing(score: Double, threshold: Double) -> Int {
+        max(1, Int((threshold - score).rounded(.up)))
+    }
+
+    static func missingSentence(score: Double, threshold: Double, zone: String) -> String {
+        let n = missing(score: score, threshold: threshold)
+        return n == 1
+            ? "Falta 1 punto para la zona de \(zone) (\(Int(threshold)))."
+            : "Faltan \(n) puntos para la zona de \(zone) (\(Int(threshold)))."
+    }
+}
+
+/// Todo lo que las pestañas "¿Compro?" y "Señal" y los avisos necesitan saber.
 struct Decision {
     let call: BuyCall
     let score: Double
     let threshold: Double
     let pillars: [Pillar]
     let nextStep: String
+    /// Plan de acción más detallado para la pestaña "Señal".
+    let plan: String
+    let triggers: [Trigger]
+    let dollarState: DollarState
     let date: Date
+    /// La semana todavía no ha cerrado: el veredicto puede cambiar hasta el domingo.
+    let isProvisional: Bool
 
     init?(result: AnalysisResult) {
         guard let row = result.latest, let comps = row.components else { return nil }
@@ -107,11 +131,19 @@ struct Decision {
         threshold = result.params.buyThreshold
         call = BuyCall(score: score, buyThreshold: threshold)
         date = row.date
+        dollarState = comps.dollarState
+        isProvisional = row.isPartial
         pillars = Decision.pillars(row: row, comps: comps)
         nextStep = Decision.nextStep(call: call, score: score, threshold: threshold, row: row, comps: comps)
+        plan = Decision.plan(call: call, comps: comps, row: row)
+        triggers = Decision.triggers(row: row)
     }
 
-    var pointsToBuy: Double { max(0, threshold - score) }
+    var displayScore: Int { ScoreText.display(score) }
+
+    /// Zona de compra con el dólar todavía apretando: el modelo lo permite (BTC muy barato puede sumar
+    /// 65 puntos sin ayuda del dólar), pero en 2022 BTC siguió cayendo meses tras una señal así.
+    var buyingAgainstDollar: Bool { call.isBuy && dollarState == .squeezing }
 
     // MARK: - Pilares en lenguaje claro
 
@@ -168,8 +200,7 @@ struct Decision {
         case .buyGradually:
             return "Compras pequeñas y regulares (por ejemplo, semanales). Si el dólar sigue cayendo y la puntuación pasa de \(Int(threshold + 10)), será momento de comprar con más decisión."
         case .waitClose, .wait:
-            let missing = Int((threshold - score).rounded(.up))
-            var s = "Faltan \(missing) puntos para la zona de compra (\(Int(threshold)))."
+            var s = ScoreText.missingSentence(score: score, threshold: threshold, zone: "compra")
             switch comps.dollarState {
             case .squeezing, .firm, .neutral:
                 s += " Lo que más acercaría la compra: que el DXY cierre una semana por debajo de \(level) y su media empiece a bajar."
@@ -178,5 +209,62 @@ struct Decision {
             }
             return s
         }
+    }
+
+    // MARK: - Pestaña "Señal"
+
+    private static func plan(call: BuyCall, comps: ScoreComponents, row: AnalysisRow) -> String {
+        let level = row.dxySMA13.map { Fmt.num($0) } ?? "su media"
+        switch call {
+        case .buy:
+            return "Coinciden el giro del dólar y un BTC muy castigado: es la configuración de los suelos de 2015, 2018-19 y 2022. Zona para comprar con decisión, mejor por tramos (por ejemplo, 3 o 4 compras semanales) que de una vez."
+        case .buyGradually:
+            if comps.dollarState == .squeezing {
+                return "Zona de compra por lo barato que está BTC, pero el dólar todavía aprieta: en 2022 BTC siguió cayendo meses tras una señal así. Compras pequeñas y escalonadas; reforzar cuando el DXY cierre por debajo de \(level)."
+            }
+            return "Zona de acumulación. Compras escalonadas y moderadas; reforzar si el DXY sigue alejándose de su máximo de 52 semanas."
+        case .waitClose:
+            if comps.dollarState == .squeezing || comps.dollarState == .firm {
+                return "BTC empieza a estar barato, pero el dólar sigue fuerte. Históricamente el suelo llega después del giro del DXY: esperar a un cierre semanal del DXY por debajo de \(level) con su media bajando. Como mucho, compras pequeñas de tanteo."
+            }
+            return "Cerca de la zona de compra. Vigilar: la señal se activa si BTC cae algo más o si el dólar confirma el giro."
+        case .wait:
+            if comps.dollarState == .squeezing {
+                return "El dólar aprieta (banda roja del gráfico). En los ciclos anteriores BTC siguió cayendo mientras duró. No comprar todavía: el primer aviso será un cierre semanal del DXY por debajo de \(level)."
+            }
+            return "BTC no está en zona de suelo según este modelo. Esperar."
+        }
+    }
+
+    private static func triggers(row: AnalysisRow) -> [Trigger] {
+        var list: [Trigger] = []
+        list.append(Trigger(
+            title: "Rally fuerte del dólar en los últimos 9 meses",
+            detail: "DXY en 26 semanas: \(Fmt.pct(row.dxyChange26w)). Prepara el escenario del giro.",
+            ok: row.recentDollarRally))
+        if let sma = row.dxySMA13 {
+            let below = row.dxy < sma
+            list.append(Trigger(
+                title: "DXY por debajo de su media de 13 semanas",
+                detail: below
+                    ? "DXY \(Fmt.num(row.dxy)), por debajo de su media (\(Fmt.num(sma)))."
+                    : "Necesita cerrar la semana por debajo de \(Fmt.num(sma)). Ahora está en \(Fmt.num(row.dxy)), a \(Fmt.pct(sma / row.dxy - 1)) de ese nivel.",
+                ok: below))
+        }
+        list.append(Trigger(
+            title: "Media de 13 semanas del DXY bajando",
+            detail: row.dxySMA13Falling ? "Pendiente negativa: el giro se confirma." : "Todavía sube o está plana.",
+            ok: row.dxySMA13Falling))
+        list.append(Trigger(
+            title: "BTC al menos un 50 % bajo máximos",
+            detail: "Ahora \(Fmt.pct(-row.btcDrawdown)) desde \(Fmt.usd(row.btcATH)). Precio con un 50 % de caída: \(Fmt.usd(row.btcATH * 0.5)).",
+            ok: row.btcDrawdown >= 0.5))
+        if let long = row.btcLongSMA {
+            list.append(Trigger(
+                title: "BTC cerca de su media de 200 semanas",
+                detail: "Media \(Fmt.usd(long)); zona hasta 1,2x: \(Fmt.usd(long * 1.2)). Ahora \(Fmt.num(row.btc / long))x.",
+                ok: row.btc <= long * 1.2))
+        }
+        return list
     }
 }

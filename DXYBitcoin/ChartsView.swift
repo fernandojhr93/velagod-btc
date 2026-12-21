@@ -17,10 +17,14 @@ enum ChartRange: String, CaseIterable, Identifiable {
 struct ChartsView: View {
     @Environment(MarketStore.self) private var store
     @State private var range: ChartRange = .all
-    @State private var selection: Date?
+    /// Semana seleccionada al tocar un gráfico (se queda fija hasta volver a tocarla).
+    @State private var selectedDate: Date?
+    @ScaledMetric(relativeTo: .body) private var tallHeight = 230
+    @ScaledMetric(relativeTo: .body) private var shortHeight = 170
 
     var body: some View {
-        ScrollView {
+        List {
+            StatusSection()
             if let result = store.result, !result.rows.isEmpty {
                 let rows = visibleRows(result.rows)
                 let domain = xDomain(rows)
@@ -28,57 +32,47 @@ struct ChartsView: View {
                 let signals = result.signals.filter { domain.contains($0.date) }
                 let sellSignals = result.sellSignals.filter { domain.contains($0.date) }
                 let hasLiquidity = rows.contains { $0.netLiquidity != nil }
-                let selected = nearestRow(rows)
+                let selected = selectedDate.flatMap { d in rows.first { $0.date == d } }
 
-                VStack(alignment: .leading, spacing: 12) {
-                    if let decision = Decision(result: result) {
-                        DecisionPill(decision: decision)
-                    }
-                    if let sell = SellDecision(result: result) {
-                        SellPill(decision: sell)
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(ChartRange.allCases) { r in
-                                M3Chip(title: r.rawValue, selected: range == r) { range = r }
-                            }
-                        }
-                    }
-
-                    LegendView()
-
-                    SelectionHeader(row: selected ?? rows.last)
-
-                    ChartCard(title: "Índice dólar (DXY)") {
-                        dxyChart(rows: rows, segments: segments, domain: domain, selected: selected)
-                    }
-                    ChartCard(title: "Bitcoin (USD, escala log)") {
-                        btcChart(rows: rows, segments: segments, signals: signals, sellSignals: sellSignals,
-                                 domain: domain, selected: selected)
-                    }
-                    if hasLiquidity {
-                        ChartCard(title: "Liquidez neta de la Fed (billones de $)") {
-                            liquidityChart(rows: rows, segments: segments, domain: domain, selected: selected)
-                        }
-                    }
-                    ChartCard(title: "Puntuación de compra y de venta (0 a 100)") {
-                        scoreChart(rows: rows, segments: segments, domain: domain,
-                                   threshold: result.params.buyThreshold,
-                                   sellThreshold: result.params.sellThreshold, selected: selected)
-                    }
-
-                    Text("Velas semanales. Bandas rojas: el DXY sube más de un \(Fmt.pct(result.params.strongDollarThreshold, signed: false)) en 26 semanas y BTC cae. Grises: el dólar sube fuerte y BTC sube. Triángulos verdes: señales de compra; rojos hacia abajo: señales de venta. Liquidez neta: balance de la Fed menos cuenta del Tesoro y repos inversos. Mantén pulsado un gráfico para ver valores.")
-                        .font(.caption)
-                        .foregroundStyle(M3.onSurfaceVariant)
-                        .padding(.horizontal, 4)
+                Section {
+                    SelectionSummary(row: selected ?? rows.last!, isSelection: selected != nil) { selectedDate = nil }
+                    LegendView(hasLiquidity: hasLiquidity)
+                } footer: {
+                    Text("Toca un gráfico para ver los valores de esa semana; mantén pulsado y desliza para recorrerlo.")
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+
+                Section("Índice dólar (DXY)") {
+                    dxyChart(rows: rows, segments: segments, domain: domain, selected: selected)
+                }
+                Section("Bitcoin (USD, escala logarítmica)") {
+                    btcChart(rows: rows, segments: segments, signals: signals, sellSignals: sellSignals,
+                             domain: domain, selected: selected)
+                }
+                if hasLiquidity {
+                    Section("Liquidez neta de la Fed (billones de $)") {
+                        liquidityChart(rows: rows, segments: segments, domain: domain, selected: selected)
+                    }
+                }
+                Section {
+                    scoreChart(rows: rows, segments: segments, domain: domain,
+                               threshold: result.params.buyThreshold,
+                               sellThreshold: result.params.sellThreshold, selected: selected)
+                } header: {
+                    Text("Puntuación de compra y de venta")
+                } footer: {
+                    Text("Velas semanales. Bandas rojas: el DXY sube más de un \(Fmt.pct(result.params.strongDollarThreshold, signed: false)) en 26 semanas y BTC cae. Grises: el dólar sube fuerte y BTC sube. Triángulos verdes: señales de compra; rojos hacia abajo: señales de venta. Liquidez neta: balance de la Fed menos cuenta del Tesoro y repos inversos.")
+                }
             }
         }
-        .background(M3.background.ignoresSafeArea())
         .navigationTitle("Gráficos")
+        .safeAreaInset(edge: .bottom) {
+            if store.result != nil {
+                RangeSelector(range: $range)
+            }
+        }
+        .onChange(of: range) { selectedDate = nil }
+        .sensoryFeedback(.selection, trigger: selectedDate)
+        .sensoryFeedback(.selection, trigger: range)
         .commonToolbar()
     }
 
@@ -89,59 +83,67 @@ struct ChartsView: View {
         let lo = (values.min() ?? 70) - 2
         let hi = (values.max() ?? 120) + 2
         return Chart {
-            ForEach(segments) { seg in
-                RectangleMark(xStart: .value("Inicio", seg.start), xEnd: .value("Fin", seg.end))
-                    .foregroundStyle(seg.regime.color)
-            }
+            bands(segments)
             ForEach(rows) { r in
-                LineMark(x: .value("Fecha", r.date), y: .value("DXY", r.dxy), series: .value("Serie", "DXY"))
+                LineMark(x: .value("Semana", r.date), y: .value("DXY", r.dxy), series: .value("Serie", "DXY"))
                     .foregroundStyle(Palette.dxy)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                    .lineStyle(StrokeStyle(lineWidth: 1.6))
             }
             if let s = selected {
-                RuleMark(x: .value("Fecha", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
-                PointMark(x: .value("Fecha", s.date), y: .value("DXY", s.dxy)).foregroundStyle(Palette.dxy)
+                RuleMark(x: .value("Semana", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
+                PointMark(x: .value("Semana", s.date), y: .value("DXY", s.dxy))
+                    .foregroundStyle(Palette.dxy)
+                    .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                        ValueBubble(text: "DXY \(Fmt.num(s.dxy))")
+                    }
             }
         }
         .chartXScale(domain: domain)
         .chartYScale(domain: lo...hi)
-        .chartXSelection(value: $selection)
-        .chartPlotStyle { $0.clipped() }
-        .frame(height: 190)
+        .selectable(rows: rows, selection: $selectedDate)
+        .frame(height: shortHeight)
+        .accessibilityLabel("Gráfico del índice dólar")
+        .accessibilityValue("Última semana: \(Fmt.num(rows.last?.dxy ?? 0))")
     }
 
-    private func btcChart(rows: [AnalysisRow], segments: [RegimeSegment], signals: [BuySignal], sellSignals: [SellSignal], domain: ClosedRange<Date>, selected: AnalysisRow?) -> some View {
+    private func btcChart(rows: [AnalysisRow], segments: [RegimeSegment], signals: [BuySignal], sellSignals: [SellSignal],
+                          domain: ClosedRange<Date>, selected: AnalysisRow?) -> some View {
         let values = rows.map(\.btc)
         let lo = (values.min() ?? 100) * 0.8
         let hi = (values.max() ?? 100_000) * 1.25
-        let ticks = logTicks(lo: lo, hi: hi)
+        let ticks = Self.logTicks(lo: lo, hi: hi)
         return Chart {
-            ForEach(segments) { seg in
-                RectangleMark(xStart: .value("Inicio", seg.start), xEnd: .value("Fin", seg.end))
-                    .foregroundStyle(seg.regime.color)
-            }
+            bands(segments)
             ForEach(rows) { r in
-                LineMark(x: .value("Fecha", r.date), y: .value("BTC", r.btc), series: .value("Serie", "BTC"))
+                LineMark(x: .value("Semana", r.date), y: .value("BTC", r.btc), series: .value("Serie", "BTC"))
                     .foregroundStyle(Palette.btc)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                    .lineStyle(StrokeStyle(lineWidth: 1.6))
             }
             ForEach(signals) { s in
-                PointMark(x: .value("Fecha", s.date), y: .value("BTC", s.btcPrice))
+                PointMark(x: .value("Semana", s.date), y: .value("BTC", s.btcPrice))
                     .symbol(.triangle)
-                    .symbolSize(90)
+                    .symbolSize(100)
                     .foregroundStyle(Palette.buy)
+                    .accessibilityLabel("Señal de compra")
+                    .accessibilityValue("\(Fmt.date(s.date)), \(Fmt.usd(s.btcPrice))")
             }
             ForEach(sellSignals) { s in
-                PointMark(x: .value("Fecha", s.date), y: .value("BTC", s.btcPrice))
+                PointMark(x: .value("Semana", s.date), y: .value("BTC", s.btcPrice))
                     .symbol {
                         Image(systemName: "arrowtriangle.down.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(Palette.sell)
                     }
+                    .accessibilityLabel("Señal de venta")
+                    .accessibilityValue("\(Fmt.date(s.date)), \(Fmt.usd(s.btcPrice))")
             }
             if let s = selected {
-                RuleMark(x: .value("Fecha", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
-                PointMark(x: .value("Fecha", s.date), y: .value("BTC", s.btc)).foregroundStyle(Palette.btc)
+                RuleMark(x: .value("Semana", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
+                PointMark(x: .value("Semana", s.date), y: .value("BTC", s.btc))
+                    .foregroundStyle(Palette.btc)
+                    .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                        ValueBubble(text: "BTC \(Fmt.usd(s.btc))")
+                    }
             }
         }
         .chartXScale(domain: domain)
@@ -154,9 +156,10 @@ struct ChartsView: View {
                 }
             }
         }
-        .chartXSelection(value: $selection)
-        .chartPlotStyle { $0.clipped() }
-        .frame(height: 220)
+        .selectable(rows: rows, selection: $selectedDate)
+        .frame(height: tallHeight)
+        .accessibilityLabel("Gráfico de Bitcoin en escala logarítmica")
+        .accessibilityValue("Última semana: \(Fmt.usd(rows.last?.btc ?? 0)). \(signals.count) señales de compra y \(sellSignals.count) de venta en el periodo.")
     }
 
     private func liquidityChart(rows: [AnalysisRow], segments: [RegimeSegment], domain: ClosedRange<Date>, selected: AnalysisRow?) -> some View {
@@ -165,67 +168,86 @@ struct ChartsView: View {
         let lo = (values.min() ?? 0) * 0.95
         let hi = (values.max() ?? 10) * 1.05
         return Chart {
-            ForEach(segments) { seg in
-                RectangleMark(xStart: .value("Inicio", seg.start), xEnd: .value("Fin", seg.end))
-                    .foregroundStyle(seg.regime.color)
-            }
+            bands(segments)
             ForEach(points) { r in
-                LineMark(x: .value("Fecha", r.date), y: .value("Liquidez", (r.netLiquidity ?? 0) / 1_000),
+                LineMark(x: .value("Semana", r.date), y: .value("Liquidez", (r.netLiquidity ?? 0) / 1_000),
                          series: .value("Serie", "Liquidez"))
                     .foregroundStyle(Palette.liquidity)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                    .lineStyle(StrokeStyle(lineWidth: 1.6))
             }
             if let s = selected {
-                RuleMark(x: .value("Fecha", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
+                RuleMark(x: .value("Semana", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
+                if let l = s.netLiquidity {
+                    PointMark(x: .value("Semana", s.date), y: .value("Liquidez", l / 1_000))
+                        .foregroundStyle(Palette.liquidity)
+                        .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                            ValueBubble(text: Fmt.trillions(l))
+                        }
+                }
             }
         }
         .chartXScale(domain: domain)
         .chartYScale(domain: lo...max(hi, lo + 0.1))
-        .chartXSelection(value: $selection)
-        .chartPlotStyle { $0.clipped() }
-        .frame(height: 160)
+        .selectable(rows: rows, selection: $selectedDate)
+        .frame(height: shortHeight)
+        .accessibilityLabel("Gráfico de la liquidez neta de la Fed")
     }
 
-    private func scoreChart(rows: [AnalysisRow], segments: [RegimeSegment], domain: ClosedRange<Date>, threshold: Double, sellThreshold: Double, selected: AnalysisRow?) -> some View {
+    private func scoreChart(rows: [AnalysisRow], segments: [RegimeSegment], domain: ClosedRange<Date>,
+                            threshold: Double, sellThreshold: Double, selected: AnalysisRow?) -> some View {
         let scored = rows.filter { $0.score != nil }
         return Chart {
-            ForEach(segments) { seg in
-                RectangleMark(xStart: .value("Inicio", seg.start), xEnd: .value("Fin", seg.end))
-                    .foregroundStyle(seg.regime.color)
-            }
+            bands(segments)
             ForEach(scored) { r in
-                AreaMark(x: .value("Fecha", r.date), y: .value("Puntuación", r.score ?? 0))
+                AreaMark(x: .value("Semana", r.date), y: .value("Compra", r.score ?? 0))
                     .foregroundStyle(Palette.buy.opacity(0.18))
-                LineMark(x: .value("Fecha", r.date), y: .value("Puntuación", r.score ?? 0), series: .value("Serie", "Score"))
+                LineMark(x: .value("Semana", r.date), y: .value("Compra", r.score ?? 0), series: .value("Serie", "Compra"))
                     .foregroundStyle(Palette.buy)
-                    .lineStyle(StrokeStyle(lineWidth: 1.2))
+                    .lineStyle(StrokeStyle(lineWidth: 1.3))
             }
             ForEach(scored) { r in
-                LineMark(x: .value("Fecha", r.date), y: .value("Venta", r.sellScore ?? 0), series: .value("Serie", "Venta"))
+                LineMark(x: .value("Semana", r.date), y: .value("Venta", r.sellScore ?? 0), series: .value("Serie", "Venta"))
                     .foregroundStyle(Palette.sell)
-                    .lineStyle(StrokeStyle(lineWidth: 1.2))
+                    .lineStyle(StrokeStyle(lineWidth: 1.3))
             }
-            RuleMark(y: .value("Umbral venta", sellThreshold))
+            RuleMark(y: .value("Umbral de venta", sellThreshold))
                 .foregroundStyle(Palette.sell.opacity(0.8))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
                 .annotation(position: .top, alignment: .trailing) {
-                    Text("Venta ≥ \(Int(sellThreshold))").font(.caption2).foregroundStyle(Palette.sell)
+                    Text("Venta desde \(Int(sellThreshold))").font(.caption2).foregroundStyle(Palette.sell)
                 }
-            RuleMark(y: .value("Umbral", threshold))
-                .foregroundStyle(.green.opacity(0.8))
+            RuleMark(y: .value("Umbral de compra", threshold))
+                .foregroundStyle(Palette.buy.opacity(0.8))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 .annotation(position: .top, alignment: .leading) {
-                    Text("Compra ≥ \(Int(threshold))").font(.caption2).foregroundStyle(.green)
+                    Text("Compra desde \(Int(threshold))").font(.caption2).foregroundStyle(Palette.buy)
                 }
             if let s = selected {
-                RuleMark(x: .value("Fecha", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
+                RuleMark(x: .value("Semana", s.date)).foregroundStyle(Color.secondary.opacity(0.6))
+                if let b = s.score {
+                    PointMark(x: .value("Semana", s.date), y: .value("Compra", b))
+                        .foregroundStyle(Palette.buy)
+                        .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                            ValueBubble(text: "Compra \(ScoreText.display(b)) · Venta \(ScoreText.display(s.sellScore ?? 0))")
+                        }
+                }
             }
         }
         .chartXScale(domain: domain)
         .chartYScale(domain: 0...100)
-        .chartXSelection(value: $selection)
-        .chartPlotStyle { $0.clipped() }
-        .frame(height: 150)
+        .selectable(rows: rows, selection: $selectedDate)
+        .frame(height: shortHeight)
+        .accessibilityLabel("Gráfico de las puntuaciones de compra y de venta")
+        .accessibilityValue("Última semana: compra \(ScoreText.display(rows.last?.score ?? 0)), venta \(ScoreText.display(rows.last?.sellScore ?? 0)).")
+    }
+
+    @ChartContentBuilder
+    private func bands(_ segments: [RegimeSegment]) -> some ChartContent {
+        ForEach(segments) { seg in
+            RectangleMark(xStart: .value("Inicio", seg.start), xEnd: .value("Fin", seg.end))
+                .foregroundStyle(seg.regime.color)
+                .accessibilityHidden(true)
+        }
     }
 
     // MARK: - Datos visibles
@@ -251,12 +273,7 @@ struct ChartsView: View {
         }
     }
 
-    private func nearestRow(_ rows: [AnalysisRow]) -> AnalysisRow? {
-        guard let sel = selection else { return nil }
-        return rows.min(by: { abs($0.date.timeIntervalSince(sel)) < abs($1.date.timeIntervalSince(sel)) })
-    }
-
-    private func logTicks(lo: Double, hi: Double) -> [Double] {
+    static func logTicks(lo: Double, hi: Double) -> [Double] {
         var all: [Double] = []
         var decade = 1.0
         while decade <= 10_000_000 {
@@ -274,73 +291,171 @@ struct ChartsView: View {
         }
         if all.count >= 2 { return all }
         // Rango estrecho: 4 marcas repartidas en escala logarítmica, redondeadas a 2 cifras.
-        return (0..<4).map { k in
+        let ticks = (0..<4).map { k -> Double in
             let v = lo * pow(hi / lo, (Double(k) + 0.5) / 4)
             let mag = pow(10, floor(log10(v)) - 1)
             return (v / mag).rounded() * mag
         }
+        return Array(Set(ticks)).sorted()
     }
+}
+
+// MARK: - Selección táctil
+
+private extension View {
+    /// Tocar selecciona la semana más cercana (o la quita si ya estaba); mantener pulsado y deslizar la recorre.
+    /// Un toque rápido no bloquea el desplazamiento de la lista.
+    func selectable(rows: [AnalysisRow], selection: Binding<Date?>) -> some View {
+        chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        SpatialTapGesture().onEnded { value in
+                            guard let d = nearest(value.location, proxy: proxy, geo: geo, rows: rows) else { return }
+                            selection.wrappedValue = selection.wrappedValue == d ? nil : d
+                        }
+                    )
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.25)
+                            .sequenced(before: DragGesture(minimumDistance: 0))
+                            .onChanged { value in
+                                guard case .second(true, let drag?) = value,
+                                      let d = nearest(drag.location, proxy: proxy, geo: geo, rows: rows) else { return }
+                                selection.wrappedValue = d
+                            }
+                    )
+            }
+        }
+    }
+}
+
+private func nearest(_ location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, rows: [AnalysisRow]) -> Date? {
+    guard let plot = proxy.plotFrame else { return nil }
+    let x = location.x - geo[plot].origin.x
+    guard let date: Date = proxy.value(atX: x) else { return nil }
+    return rows.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }?.date
 }
 
 // MARK: - Componentes
 
-private struct ChartCard<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
+/// Valor junto al punto seleccionado.
+private struct ValueBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .monospacedDigit()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.separator))
+    }
+}
+
+/// Valores de la semana seleccionada o de la última.
+private struct SelectionSummary: View {
+    let row: AnalysisRow
+    let isSelection: Bool
+    let clear: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(M3.primary)
-            content
+            HStack {
+                Text(isSelection ? "Semana del \(Fmt.date(row.date))" : "Última semana: \(Fmt.date(row.date))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if isSelection {
+                    Button("Quitar selección", systemImage: "xmark.circle.fill", action: clear)
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.borderless)
+                }
+            }
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                GridRow {
+                    value("BTC", Fmt.usd(row.btc), Palette.btc)
+                    value("DXY", Fmt.num(row.dxy), Palette.dxy)
+                }
+                GridRow {
+                    value("Compra", row.score.map { "\(ScoreText.display($0))" } ?? "sin datos", Palette.buy)
+                    value("Venta", row.sellScore.map { "\(ScoreText.display($0))" } ?? "sin datos", Palette.sell)
+                }
+            }
         }
-        .padding(16)
-        .background(M3.surfaceContainer, in: RoundedRectangle(cornerRadius: M3.corner, style: .continuous))
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
+    }
+
+    private func value(_ title: String, _ v: String, _ c: Color) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.caption).foregroundStyle(c)
+            Text(v).font(.title3.weight(.semibold))
+        }
     }
 }
 
 private struct LegendView: View {
+    let hasLiquidity: Bool
+
     var body: some View {
-        HStack(spacing: 14) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), alignment: .leading)], alignment: .leading, spacing: 6) {
             swatch(Palette.dxy, "DXY")
             swatch(Palette.btc, "BTC")
-            swatch(Palette.liquidity, "Liquidez")
-            swatch(Regime.dollarUpBTCDown.color, "$ ↑ y BTC ↓")
-            swatch(Regime.dollarUpBTCUp.color, "$ ↑ y BTC ↑")
+            if hasLiquidity { swatch(Palette.liquidity, "Liquidez") }
+            swatch(Regime.dollarUpBTCDown.color, "Dólar sube, BTC cae")
+            swatch(Regime.dollarUpBTCUp.color, "Dólar sube, BTC sube")
+            HStack(spacing: 6) {
+                Image(systemName: "triangle.fill").foregroundStyle(Palette.buy).font(.caption2)
+                Text("Compra")
+                Image(systemName: "arrowtriangle.down.fill").foregroundStyle(Palette.sell).font(.caption2)
+                Text("Venta")
+            }
         }
-        .font(.caption2)
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Leyenda")
     }
 
     private func swatch(_ c: Color, _ t: String) -> some View {
-        HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 2).fill(c).frame(width: 12, height: 10)
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 3).fill(c).frame(width: 14, height: 10)
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.separator))
             Text(t)
         }
     }
 }
 
-private struct SelectionHeader: View {
-    let row: AnalysisRow?
+/// Selector de periodo flotante sobre la barra de pestañas: un control, así que va en Liquid Glass.
+private struct RangeSelector: View {
+    @Binding var range: ChartRange
+    @Namespace private var glass
 
     var body: some View {
-        if let r = row {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text(Fmt.date(r.date)).font(.caption).foregroundStyle(.secondary)
-                    Text("BTC \(Fmt.usd(r.btc))").font(.headline).foregroundStyle(Palette.btc)
-                }
-                Spacer()
-                VStack(alignment: .trailing) {
-                    Text("DXY \(Fmt.num(r.dxy))").font(.subheadline).foregroundStyle(Palette.dxy)
-                    if let s = r.score {
-                        Text("Compra \(Int(s.rounded()))").font(.subheadline).foregroundStyle(Palette.buy)
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(ChartRange.allCases) { r in
+                    let isOn = range == r
+                    Button {
+                        withAnimation(.snappy) { range = r }
+                    } label: {
+                        Text(r.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isOn ? Color.white : Color.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                     }
-                    if let s = r.sellScore {
-                        Text("Venta \(Int(s.rounded()))").font(.subheadline).foregroundStyle(Palette.sell)
-                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(isOn ? .regular.tint(.accentColor).interactive() : .regular.interactive(), in: .capsule)
+                    .glassEffectID(r, in: glass)
+                    .accessibilityLabel("Periodo: \(r.rawValue)")
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
                 }
             }
-            .monospacedDigit()
-            .padding(.horizontal, 4)
         }
+        .padding(.bottom, 6)
     }
 }
