@@ -1,0 +1,43 @@
+name: Android
+on:
+  push:
+    paths: ['android/**', '.github/workflows/android.yml', 'DXYBitcoinTests/Fixtures/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Compilar y comprobar el modelo
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          curl -fsSL https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar -o /tmp/json.jar
+          javac -cp /tmp/json.jar -d /tmp/test android/src/{Engine,Market}.java android/tests/Parity.java
+          java -ea -cp /tmp/json.jar:/tmp/test app.velagod.Parity
+          export VELA_KEYSTORE=/tmp/test.p12 VELA_PASSWORD=android
+          keytool -genkeypair -alias prueba -keystore "$VELA_KEYSTORE" -storepass:env VELA_PASSWORD -keyalg RSA -validity 10 -dname CN=Prueba
+          bash android/build.sh
+          # Solo en el emulador se inyectan los datos de prueba.
+          sed -i 's/<application /<application android:debuggable="true" /' android/AndroidManifest.xml
+          bash android/build.sh
+          sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash android/tests/smoke.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas-android
+          path: capturas/
