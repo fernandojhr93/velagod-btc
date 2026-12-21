@@ -42,6 +42,22 @@ final class CapturasUITests: XCTestCase {
         selectTab("Gráficos", in: app)
         scroll(app, x: 0.03)
         snap("4-graficos-borde", app)
+        // Desplazar empezando con el dedo sobre un gráfico: no debe quedarse bloqueado.
+        app = launch()
+        selectTab("Gráficos", in: app)
+        let chart = app.descendants(matching: .any)["Gráfico del índice dólar"].firstMatch
+        if chart.waitForExistence(timeout: 3) {
+            let start = chart.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
+            pause(1.2)
+            snap("4-graficos-sobre-grafico", app)
+        }
+        // Desplazar empezando sobre el texto de ayuda, fuera de gráficos y controles.
+        app = launch()
+        selectTab("Gráficos", in: app)
+        scroll(app, from: 0.45, to: 0.1)
+        snap("4-graficos-texto", app)
         app = launch()
         selectTab("Gráficos", in: app)
         let dxyChart = app.descendants(matching: .any)["Gráfico del índice dólar"].firstMatch
@@ -58,7 +74,7 @@ final class CapturasUITests: XCTestCase {
         selectTab("Histórico", in: app)
         let ventas = app.buttons["Ventas"]
         if ventas.waitForExistence(timeout: 3) {
-            ventas.tap()
+            touch(ventas)
             pause(1)
             snap("5-historico-ventas", app)
         }
@@ -69,7 +85,7 @@ final class CapturasUITests: XCTestCase {
         let guide = app.buttons["¿Cuándo es momento de comprar?"]
         for _ in 0..<8 where !(guide.exists && guide.isHittable) { scroll(app) }
         if guide.exists {
-            guide.tap()
+            touch(guide)
             pause(1.5)
             snap("6-guia-compra", app)
         }
@@ -81,7 +97,7 @@ final class CapturasUITests: XCTestCase {
             snap("7-menu", app)
             let item = app.buttons[name]
             if item.waitForExistence(timeout: 3) {
-                item.tap()
+                touch(item)
                 pause(1.5)
                 snap(file, app)
                 scroll(app)
@@ -97,7 +113,7 @@ final class CapturasUITests: XCTestCase {
         while page < 6 {
             let next = app.buttons["Siguiente"]
             guard next.waitForExistence(timeout: 2), next.isHittable else { break }
-            next.tap()
+            touch(next)
             page += 1
             pause(1)
             snap("9-introduccion-\(page)", app)
@@ -134,15 +150,22 @@ final class CapturasUITests: XCTestCase {
     @MainActor
     private func selectTab(_ name: String, in app: XCUIApplication) {
         let button = tabButton(name, in: app)
-        if button.waitForExistence(timeout: 5) { button.tap() }
+        if button.waitForExistence(timeout: 5) { touch(button) }
         pause(1.5)
+    }
+
+    /// Toca el centro del elemento sin pedir a XCTest que lo desplace hasta verlo
+    /// (con la barra de navegación grande, esa petición falla y aborta la prueba).
+    @MainActor
+    private func touch(_ element: XCUIElement) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     /// Arrastra hacia arriba como un dedo (más fiable que swipeUp en listas con gráficos).
     @MainActor
-    private func scroll(_ app: XCUIApplication, x: CGFloat = 0.5) {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.78))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.28))
+    private func scroll(_ app: XCUIApplication, x: CGFloat = 0.5, from: CGFloat = 0.7, to: CGFloat = 0.25) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: from))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
         pause(1.2)
     }
@@ -151,12 +174,12 @@ final class CapturasUITests: XCTestCase {
     private func openMenu(_ app: XCUIApplication) -> Bool {
         let menu = app.buttons["menu"]
         if menu.waitForExistence(timeout: 3) {
-            menu.tap()
+            touch(menu)
         } else {
             // Versión anterior: el menú es el primer botón de la barra de navegación.
             let first = app.navigationBars.buttons.element(boundBy: 0)
             guard first.waitForExistence(timeout: 3) else { return false }
-            first.tap()
+            touch(first)
         }
         pause(1)
         return true
