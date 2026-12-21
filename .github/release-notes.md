@@ -1,6 +1,8 @@
 ## VelaGod 2.0
 
-**Requiere iOS 26 o posterior.**
+**Android 8.0 o posterior** · Instala `VelaGod.apk` directamente en el móvil.
+
+**iPhone con iOS 26 o posterior** · Usa `VelaGod.ipa`.
 
 ### Novedades
 - Diseño nativo de iOS con Liquid Glass: pestañas, listas, menús y hojas del sistema, modo claro y oscuro,

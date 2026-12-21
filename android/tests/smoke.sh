@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 mkdir -p capturas
+trap 'adb logcat -d -b crash | tail -100' ERR
 adb install android/build/VelaGod.apk
 adb shell am start -W app.velagod/.Main
 sleep 2

@@ -8,7 +8,7 @@ import java.util.*;
 final class Engine {
   static final String[][] calls = {
     {"Espera", "Espera, se acerca", "Compra poco a poco", "Compra"},
-    {"Mantén", "Vigila", "Vende por tramos", "Vende"}
+    {"Mantén", "Vigila, se acerca", "Vende por tramos", "Vende"}
   };
   static final String[] states = {
     "El dólar aprieta", "Dólar firme", "Dólar neutral", "El dólar baja", "Giro tras un rally"

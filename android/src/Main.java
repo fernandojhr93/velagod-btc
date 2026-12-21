@@ -35,6 +35,14 @@ public class Main extends Activity {
     return Double.isFinite(x) ? String.format(es, "%+.1f %%", 100 * x) : "Pendiente";
   }
 
+  static String relative(long time) {
+    long mins = Math.max(0, System.currentTimeMillis() - time) / 60000;
+    if (mins == 0) return "ahora";
+    if (mins < 60) return "hace " + mins + " min";
+    if (mins < 1440) return "hace " + mins / 60 + " h";
+    return "hace " + mins / 1440 + (mins / 1440 == 1 ? " día" : " días");
+  }
+
   static String date(Row r) {
     return r.date.format(DateTimeFormatter.ofPattern("d MMM yyyy", es));
   }
@@ -152,10 +160,14 @@ public class Main extends Activity {
   }
 
   protected void onCreate(Bundle state) {
+    boolean dark =
+        (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+    if (dark) setTheme(android.R.style.Theme_Material_NoActionBar);
     super.onCreate(state);
     p = prefs(this);
     tab = state == null ? getIntent().getIntExtra("tab", 0) : state.getInt("tab");
-    boolean dark = (getResources().getConfiguration().uiMode & 48) == 32;
+    if (tab < 0 || tab >= tabs.length) tab = 0;
     bg = dark ? 0xff101116 : 0xfff2f3f8;
     card = dark ? 0xff1d1e26 : Color.WHITE;
     ink = dark ? 0xfff6f5ff : 0xff181826;
@@ -197,6 +209,7 @@ public class Main extends Activity {
     super.onNewIntent(i);
     setIntent(i);
     tab = i.getIntExtra("tab", 0);
+    if (tab < 0 || tab >= tabs.length) tab = 0;
     if (m != null) render(false);
   }
 
@@ -314,7 +327,7 @@ public class Main extends Activity {
     SeekBar[] sliders = new SeekBar[3];
     for (int i = 0; i < 3; i++) {
       int j = i;
-      TextView title = label("", 16, Color.DKGRAY);
+      TextView title = label("", 16, muted);
       l.addView(title);
       SeekBar s = sliders[i] = new SeekBar(this);
       s.setMin(i == 0 ? 4 : 40);
@@ -347,7 +360,7 @@ public class Main extends Activity {
               sliders[1].setProgress(60);
               sliders[2].setProgress(60);
             });
-    reset.setTextColor(0xff5837bc);
+
     l.addView(reset);
     Switch sw = new Switch(this);
     sw.setText("Avisos de mercado");
@@ -365,16 +378,10 @@ public class Main extends Activity {
                 enable();
               }
             });
-    test.setTextColor(0xff5837bc);
+
     l.addView(test);
     if (p.contains("last"))
-      l.addView(
-          label(
-              p.getString("last", "")
-                  + " · "
-                  + android.text.format.DateUtils.getRelativeTimeSpanString(p.getLong("sent", 0)),
-              14,
-              Color.DKGRAY));
+      l.addView(label(p.getString("last", "") + " · " + relative(p.getLong("sent", 0)), 14, muted));
     ScrollView sv = new ScrollView(this);
     sv.addView(l);
     new AlertDialog.Builder(this)
@@ -449,12 +456,7 @@ public class Main extends Activity {
       data = rows(this, m);
       Row r = data.get(data.size() - 1);
       body.addView(
-          label(
-              "Actualizado "
-                  + android.text.format.DateUtils.getRelativeTimeSpanString(m.time)
-                  + (busy ? " · Actualizando…" : ""),
-              14,
-              muted));
+          label("Actualizado " + relative(m.time) + (busy ? " · Actualizando…" : ""), 14, muted));
       if (m.altD || m.altB)
         body.addView(
             label(
@@ -597,7 +599,7 @@ public class Main extends Activity {
             r.dxy >= r.ma13
                 ? "Vigila un cierre del DXY por debajo de " + num(r.ma13) + " con su media bajando."
                 : "El DXY está por debajo de su media. Comprueba la pendiente y la valoración de"
-                      + " BTC.");
+                    + " BTC.");
       }
       group("Puntuación de " + (k == 0 ? "compra" : "venta"));
       String[][] names = {
@@ -695,8 +697,10 @@ public class Main extends Activity {
       note((int) r.score[history] + " puntos · DXY " + num(r.dxy));
       double[] v = forward(data, i);
       line("26 semanas   " + pct(v[0]) + "\n52 semanas   " + pct(v[1]));
-      line((history == 0 ? "Peor caída   " : "Caída evitada   ") + pct(v[2]));
-      if (history == 1) line("Subida perdida   " + pct(v[3]));
+      line(
+          (history == 0 ? "Peor caída   " : "Caída evitada   ")
+              + (i + 1 < data.size() ? pct(v[2]) : "Pendiente"));
+      if (history == 1) line("Subida perdida   " + (i + 1 < data.size() ? pct(v[3]) : "Pendiente"));
       if (r.date.plusWeeks(52).isAfter(data.get(data.size() - 1).date))
         note("Provisional · Ventana incompleta");
     }

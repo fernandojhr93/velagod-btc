@@ -28,31 +28,45 @@ class Parity {
             + "</string></map>");
     System.out.println("Venta final: " + rows.get(640).score[1]);
     assert Math.abs(rows.get(640).score[0] - 56.2641) < .001;
-    String[] dates = {
-      "2015-09-14 2018-11-19 2019-12-09 2020-06-15 2022-06-13 2023-03-20 2023-12-11 2024-09-02"
-          + " 2026-02-02",
-      "2016-12-19 2017-07-17 2018-05-07 2019-05-20 2020-12-14 2021-10-04 2024-03-04 2024-11-18"
-    };
-    for (int k = 0; k < 2; k++) {
-      StringJoiner found = new StringJoiner(" ");
-      for (int i = 0; i < rows.size(); i++) {
-        Engine.Row row = rows.get(i);
-        if (row.signal[k]) {
-          found.add(row.date.toString());
-          double[] a = Engine.forward(rows, i);
-          assert a[2] <= 0;
-          if (i == 52) {
-            assert Math.abs(a[0] - .7895) < .0001;
-            assert Math.abs(a[1] - 1.6377) < .0001;
-          }
-        }
-        if (i >= 52) {
-          double p = row.target(60);
-          if (Double.isFinite(p)) assert Engine.total(row.sale(p)) >= 60;
-        }
-      }
-      assert dates[k].equals(found.toString()) : found;
+    // Valores de referencia de SignalEngineTests y SellEngineTests en iOS.
+    List<String> expected = Files.readAllLines(Path.of("android/tests/signals.txt"));
+    int count = 0;
+    for (int i = 52; i < rows.size(); i++) {
+      Engine.Row row = rows.get(i);
+      List<Engine.Row> prefix =
+          Engine.analyze(m.d, new TreeMap<>(m.b.headMap(row.date, true)), m.f, 8, thresholds);
+      assert Arrays.equals(prefix.get(i).score, row.score);
+      assert Arrays.equals(prefix.get(i).signal, row.signal);
+      for (boolean signal : row.signal) if (signal) count++;
+      double price = row.target(60);
+      if (Double.isFinite(price)) assert Engine.total(row.sale(price)) >= 60;
     }
+    assert expected.size() == count;
+    for (String line : expected) {
+      String[] parts = line.split(" ");
+      int k = Integer.parseInt(parts[0]);
+      Engine.Row row =
+          rows.stream().filter(x -> x.date.toString().equals(parts[1])).findFirst().orElseThrow();
+      assert row.signal[k] : line;
+      assert Math.abs(row.score[k] - Double.parseDouble(parts[2])) < .01 : line;
+      assert Math.abs(row.btc - Double.parseDouble(parts[3])) < .01 : line;
+      double[] stats = Engine.forward(rows, rows.indexOf(row));
+      for (int j = 4; j < parts.length; j++) {
+        double v = stats[k == 0 ? j - 4 : 2];
+        assert parts[j].equals("nil")
+                ? Double.isNaN(v)
+                : Math.abs(v - Double.parseDouble(parts[j])) < .0001
+            : line;
+      }
+    }
+    Market.Series fed = new Market.Series();
+    fed.put(now.minusWeeks(13), 5000.0);
+    fed.put(now, 4700.0);
+    Engine.Row latest = Engine.analyze(m.d, m.b, fed, 8, thresholds).get(640);
+    assert Math.abs(latest.deltaFed + .06) < 1e-8;
+    assert latest.liquidity() == 35;
+    fed.put(now, 5200.0);
+    assert Engine.analyze(m.d, m.b, fed, 8, thresholds).get(640).liquidity() == 20;
     assert Engine.announced(57, 60, 2) == 2 && Engine.announced(56.9, 60, 2) == 1;
     assert Engine.event(2, 3).equals("subida") && Engine.event(3, 2) == null;
     assert Engine.level(59.99, 60) == 1 && Engine.level(70, 60) == 3;
