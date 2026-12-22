@@ -2,31 +2,31 @@ name: Compilar VelaGod (.ipa)
 
 on:
   push:
-    branches: ['main', 'claude/**']
+    branches: ['**']
     paths-ignore: ['**.md', 'android/**', '.github/workflows/android.yml']
   workflow_dispatch:
     inputs:
       publicar:
-        description: 'Publicar el .ipa en la Release aunque no sea main'
+        description: 'Publicar la IPA manualmente'
         type: boolean
         default: false
       capturas:
-        description: 'Hacer las capturas del simulador'
+        description: 'Generar capturas (sin compilar la IPA salvo que se marque publicar)'
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
-
-concurrency:
-  group: velagod-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   XCODE_PREFERIDO: /Applications/Xcode_27.2.app
 
 jobs:
   pruebas:
+    if: github.event_name == 'push' || !inputs.capturas || inputs.publicar
+    concurrency:
+      group: velagod-pruebas-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' }}
     name: Pruebas en el simulador
     runs-on: xcode-27
     timeout-minutes: 40
@@ -64,6 +64,7 @@ jobs:
           if-no-files-found: ignore
 
   ipa:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (!inputs.capturas || inputs.publicar))
     name: Compilar .ipa sin firmar
     runs-on: xcode-27
     timeout-minutes: 30
@@ -106,7 +107,10 @@ jobs:
   publicar:
     name: Publicar en la Release
     needs: [pruebas, ipa]
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.publicar)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.publicar
+    concurrency:
+      group: velagod-release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -117,6 +121,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]]; then
+            echo "Hay una versión más reciente en main. Se omite la publicación."
+            exit 0
+          fi
           NOTAS=.github/release-notes.md
           {
             if [ -f "$NOTAS" ]; then cat "$NOTAS"; echo; fi
@@ -135,7 +143,7 @@ jobs:
 
   capturas:
     name: Capturas (${{ matrix.version }})
-    if: github.event_name == 'push' || inputs.capturas
+    if: github.event_name == 'workflow_dispatch' && inputs.capturas
     strategy:
       fail-fast: false
       matrix:
